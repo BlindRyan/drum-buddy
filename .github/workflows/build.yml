@@ -60,11 +60,13 @@ jobs:
           # VSCO is large: only the folders the band uses
           git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/sgossner/VSCO-2-CE
           cd VSCO-2-CE
+          export MSYS_NO_PATHCONV=1   # Git Bash would turn "/Brass/..." into a Windows path
           git sparse-checkout set --no-cone "/Brass/Trumpet/sus/" "/Brass/Trumpet/stac/" "/Brass/Tenor Trombone/sus/" "/Brass/Tenor Trombone/stac/" \
             "/Strings/Violin Section/susVib/" "/Strings/Violin Section/Pizz/" "/Strings/Viola Section/susvib/" \
             "/Strings/Cello Section/susvib/" "/Strings/Cello Section/pizzT/" "/Woodwinds/Flute/susvib/" "/Woodwinds/Flute/stac/" \
             "/Woodwinds/Clarinet/susLong/" "/Woodwinds/Clarinet/stac/" "/Percussion/*.wav" "/LICENSE"
           git checkout -q
+          ls Brass Strings Woodwinds
           cd ../..
           python tools/make_instruments.py src instruments
 
