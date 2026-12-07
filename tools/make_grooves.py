@@ -13,22 +13,32 @@ import csv, json, os, sys
 from collections import defaultdict
 import mido
 
-# Drum Buddy's styles -> the dataset's style names (the part before the "/")
+# Drum Buddy's styles -> the dataset's style names ("x*" = every style starting with x). "fillsFrom": a style
+# whose fills are used when this one has too few of its own.
 STYLES = {
-    "rock":    {"name": "Rock",    "gmd": ["rock", "punk"]},
-    "pop":     {"name": "Pop",     "gmd": ["pop", "soul"]},
-    "country": {"name": "Country", "gmd": ["country"]},
-    "swing":   {"name": "Swing",   "gmd": ["jazz"], "swing": True},
-    "blues":   {"name": "Blues",   "gmd": ["blues"]},
-    "funk":    {"name": "Funk",    "gmd": ["funk"]},
-    "reggae":  {"name": "Reggae",  "gmd": ["reggae"]},
-    "latin":   {"name": "Latin",   "gmd": ["latin", "afrocuban"]},
-    "hiphop":  {"name": "Hip hop", "gmd": ["hiphop"]},
-    "gospel":  {"name": "Gospel",  "gmd": ["gospel"]},
-    "neworleans": {"name": "New Orleans", "gmd": ["neworleans"]},
-    "dance":   {"name": "Dance",   "gmd": ["dance"]},
-    "afrobeat": {"name": "Afrobeat", "gmd": ["afrobeat", "highlife"]},
+    "rock":    {"name": "Rock", "gmd": ["rock", "rock/indie", "rock/groove8", "rock/halftime", "rock/prog", "punk"]},
+    "pop":     {"name": "Pop", "gmd": ["pop", "pop/groove7", "pop/soft", "soul", "soul/groove3", "soul/groove4",
+                                        "soul/groove9", "soul/groove10", "soul/motown"]},
+    "country": {"name": "Country", "gmd": ["country", "rock/rockabilly", "rock/folk"]},
+    "swing":   {"name": "Swing", "gmd": ["jazz", "jazz/swing", "jazz/mediumfast", "jazz/fast"], "swing": True},
+    "blues":   {"name": "Blues shuffle", "gmd": ["blues/shuffle", "rock/shuffle", "neworleans/shuffle",
+                                                  "funk/purdieshuffle"], "swing": True, "fillsFrom": "swing"},
+    "funk":    {"name": "Funk", "gmd": ["funk", "funk/fast", "funk/groove1", "funk/groove2", "funk/groove5",
+                                         "funk/rock", "neworleans/funk"]},
+    "reggae":  {"name": "Reggae", "gmd": ["reggae", "reggae/slow"]},
+    "latin":   {"name": "Latin", "gmd": ["latin*", "afrocuban*"]},
+    "hiphop":  {"name": "Hip hop", "gmd": ["hiphop", "hiphop/groove6"]},
+    "gospel":  {"name": "Gospel", "gmd": ["gospel"], "fillsFrom": "pop"},
+    "neworleans": {"name": "New Orleans", "gmd": ["neworleans/secondline", "neworleans/chacha"], "fillsFrom": "funk"},
+    "dance":   {"name": "Dance", "gmd": ["dance/breakbeat", "dance/disco"], "fillsFrom": "funk"},
+    "afrobeat": {"name": "Afrobeat", "gmd": ["afrobeat", "highlife"], "fillsFrom": "funk"},
 }
+MIN_FILLS = 5
+
+
+def style_matches(style, names):
+    return any(style.startswith(n[:-1]) if n.endswith("*") else style == n for n in names)
+
 
 # Roland TD-11 notes (as recorded in the dataset) -> Drum Buddy's pieces
 NOTE_TO_PIECE = {
@@ -111,8 +121,7 @@ def main():
     for key, st in STYLES.items():
         grooves, fills = [], []
         for r in rows:
-            primary = r["style"].split("/")[0]
-            if primary not in st["gmd"] or r["time_signature"] != "4-4":
+            if not style_matches(r["style"], st["gmd"]) or r["time_signature"] != "4-4":
                 continue
             path = os.path.join(root, r["midi_filename"])
             if not os.path.exists(path):
@@ -140,6 +149,9 @@ def main():
             g["busy"] = 0 if d < lo else (2 if d >= hi else 1)
         result["styles"][key] = {"name": st["name"], "swing": bool(st.get("swing")), "beatsPerBar": 4,
                                  "grooves": grooves, "fills": fills}
+        if len(fills) < MIN_FILLS and st.get("fillsFrom") in result["styles"]:
+            result["styles"][key]["fills"] = fills + result["styles"][st["fillsFrom"]]["fills"]
+            report.append(f"{key}: fills from {st['fillsFrom']} added")
         bpms = sorted(g["bpm"] for g in grooves)
         report.append(f"{key}: {len(grooves)} grooves ({sum(len(g['bars']) for g in grooves)} bars), "
                       f"{len(fills)} fills, tempos {bpms[0]}-{bpms[-1]}: {bpms}")
