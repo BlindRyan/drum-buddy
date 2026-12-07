@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "MainComponent.h"
+#include "ScreenReaderAnnouncer.h"
+
+namespace drumbuddy {
+
+static const char* const kFeelNames[] = { "Simple", "Normal", "Busy" };
+static const int kFillChoices[] = { 0, 4, 8, 16 };
+
+juce::String MainComponent::keyHelp() {
+    return "Keys that work anywhere in Drum Buddy:\n"
+           "Space: start or stop the drums (on a button, Space presses the button).\n"
+           "L: listen to you play, then bring the drums in at your tempo.\n"
+           "F: a fill at the end of this bar. E: end with a crash on the next bar.\n"
+           "T: tap the tempo, four taps or more.\n"
+           "Ctrl+Up and Ctrl+Down: tempo up or down by 1. Page Up and Page Down: by 10.\n"
+           "Ctrl+1 to Ctrl+9: choose a style. S: say what is playing.";
+}
+
+MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProperties& props, const juce::File& dataDir)
+    : mDevices(dm), mProps(props), mDataDir(dataDir) {
+    juce::String err;
+    if (!mLib.load(dataDir.getChildFile("grooves.json"), err)) mLoadError = err;
+    mEngine.setLibrary(&mLib);
+
+    auto* settings = mProps.getUserSettings();
+
+    mTitle.setText("Drum Buddy", juce::dontSendNotification);
+    mTitle.setFont(juce::Font(26.0f, juce::Font::bold));
+    addAndMakeVisible(mTitle);
+
+    auto label = [this](juce::Label& l, const juce::String& text, juce::Component& forComp) {
+        l.setText(text, juce::dontSendNotification);
+        l.attachToComponent(&forComp, true);
+        l.setAccessible(false);   // the control carries the name itself
+        addAndMakeVisible(l);
+    };
+
+    // Style
+    for (size_t i = 0; i < mLib.styles().size(); ++i) mStyle.addItem(mLib.styles()[i].name, (int) i + 1);
+    mStyle.setTitle("Style");
+    mStyle.setTooltip("The kind of groove the drummer plays. Ctrl+1 to Ctrl+9 choose one from anywhere.");
+    label(mStyleLabel, "Style", mStyle);
+    addAndMakeVisible(mStyle);
+    mStyle.onChange = [this] { chooseStyle(mStyle.getSelectedItemIndex(), false); };
+
+    // Tempo
+    mTempo.setSliderStyle(juce::Slider::LinearHorizontal);
+    mTempo.setTextBoxStyle(juce::Slider::TextBoxRight, true, 80, 26);   // shown, not a stop of its own
+    mTempo.setWantsKeyboardFocus(true);
+    mTempo.setRange(40.0, 240.0, 1.0);
+    mTempo.setTextValueSuffix(" BPM");
+    mTempo.setTitle("Tempo");
+    mTempo.setTooltip("Beats per minute. Arrow keys here change it by 1; Ctrl+Up and Ctrl+Down, or Page Up and Page Down, from anywhere.");
+    label(mTempoLabel, "Tempo", mTempo);
+    addAndMakeVisible(mTempo);
+    mTempo.onValueChange = [this] { mEngine.setTempo(mTempo.getValue()); };
+
+    auto button = [this](juce::TextButton& b, const juce::String& text, std::function<void()> f) {
+        b.setButtonText(text);
+        b.onClick = std::move(f);
+        addAndMakeVisible(b);
+    };
+    button(mPlay, "Start (Space)", [this] { togglePlay(); });
+    button(mListen, "Listen and start (L)", [this] { toggleListen(); });
+    button(mFill, "Fill (F)", [this] { fill(); });
+    button(mEnd, "End (E)", [this] { ending(); });
+    button(mTap, "Tap tempo (T)", [this] { tapTempo(); });
+    mListen.setTooltip("Start playing your instrument: Drum Buddy finds your tempo and the drums come in on the next bar.");
+
+    // Feel and fills
+    for (auto* n : kFeelNames) mFeel.addItem(n, mFeel.getNumItems() + 1);
+    mFeel.setTitle("Feel");
+    mFeel.setTooltip("Simple, normal or busy drumming.");
+    label(mFeelLabel, "Feel", mFeel);
+    addAndMakeVisible(mFeel);
+    mFeel.onChange = [this] { mEngine.setBusy(mFeel.getSelectedItemIndex()); saveSettings(); };
+
+    mFills.addItem("Off", 1);
+    mFills.addItem("Every 4 bars", 2);
+    mFills.addItem("Every 8 bars", 3);
+    mFills.addItem("Every 16 bars", 4);
+    mFills.setTitle("Automatic fills");
+    label(mFillsLabel, "Automatic fills", mFills);
+    addAndMakeVisible(mFills);
+    mFills.onChange = [this] { mEngine.setAutoFill(kFillChoices[juce::jlimit(0, 3, mFills.getSelectedItemIndex())]); saveSettings(); };
+
+    mCountIn.setButtonText("Count in before starting");
+    mCountIn.onClick = [this] { mEngine.setCountIn(mCountIn.getToggleState()); saveSettings(); };
+    addAndMakeVisible(mCountIn);
+    mMonitor.setButtonText("Hear my instrument through Drum Buddy");
+    mMonitor.setTooltip("Leave this off if you already hear your instrument through your audio interface.");
+    mMonitor.onClick = [this] { mEngine.setMonitorInput(mMonitor.getToggleState()); saveSettings(); };
+    addAndMakeVisible(mMonitor);
+
+    // Volume
+    mVolume.setSliderStyle(juce::Slider::LinearHorizontal);
+    mVolume.setTextBoxStyle(juce::Slider::TextBoxRight, true, 80, 26);
+    mVolume.setWantsKeyboardFocus(true);
+    mVolume.setRange(-40.0, 6.0, 1.0);
+    mVolume.setTextValueSuffix(" dB");
+    mVolume.setTitle("Drum volume");
+    label(mVolumeLabel, "Drum volume", mVolume);
+    addAndMakeVisible(mVolume);
+    mVolume.onValueChange = [this] { mEngine.setVolume(juce::Decibels::decibelsToGain((float) mVolume.getValue(), -40.0f)); };
+
+    // Presets
+    mPresets.setTitle("Presets");
+    mPresets.setTooltip("Your saved styles and tempos. Choosing one sets them.");
+    mPresets.setTextWhenNothingSelected("Choose a preset");
+    label(mPresetLabel, "Presets", mPresets);
+    addAndMakeVisible(mPresets);
+    mPresets.onChange = [this] { applyPreset(mPresets.getSelectedItemIndex()); };
+    button(mSavePreset, "Save as preset...", [this] { savePreset(); });
+    button(mDeletePreset, "Delete preset", [this] { deletePreset(); });
+    button(mAudio, "Audio settings...", [this] { showAudioSettings(); });
+    button(mAbout, "About and keys...", [this] { showAbout(); });
+
+    mStatus.setWantsKeyboardFocus(true);   // screen readers can Tab to what is happening
+    addAndMakeVisible(mStatus);
+
+    // Settings from last time
+    const int style = juce::jmax(0, mLib.indexOf(settings->getValue("style", "rock")));
+    mStyle.setSelectedItemIndex(style, juce::dontSendNotification);
+    mEngine.setStyle(style);
+    setTempo(settings->getDoubleValue("tempo", 100.0), false);
+    mFeel.setSelectedItemIndex(settings->getIntValue("feel", 1), juce::sendNotificationSync);
+    mFills.setSelectedItemIndex(settings->getIntValue("fills", 2), juce::sendNotificationSync);
+    mCountIn.setToggleState(settings->getBoolValue("countIn", true), juce::sendNotificationSync);
+    mMonitor.setToggleState(settings->getBoolValue("monitor", false), juce::sendNotificationSync);
+    mVolume.setValue(settings->getDoubleValue("volumeDb", 0.0), juce::sendNotificationSync);
+    refreshPresets();
+    mReady = true;
+
+    setSize(560, 520);
+    mDevices.addChangeListener(this);
+    loadKitForCurrentRate();
+    mDevices.addAudioCallback(this);
+    startTimerHz(20);
+    juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this)] {
+        if (sp != nullptr && sp->isShowing()) sp->mStyle.grabKeyboardFocus();
+    });
+    // Test aid: DRUMBUDDY_FOCUSWALK=<file> writes every Tab stop and what a screen reader is told about it
+    const auto walk = juce::SystemStats::getEnvironmentVariable("DRUMBUDDY_FOCUSWALK", {});
+    if (walk.isNotEmpty())
+        juce::Timer::callAfterDelay(1500, [sp = juce::Component::SafePointer<MainComponent>(this), walk] {
+            if (sp == nullptr) return;
+            juce::String text;
+            int n = 0;
+            for (auto* c : juce::KeyboardFocusTraverser().getAllComponents(sp.getComponent())) {
+                auto* h = c->getAccessibilityHandler();
+                text << ++n << ". ";
+                if (h == nullptr) { text << "(nothing for screen readers)\n"; continue; }
+                text << "[role " << (int) h->getRole() << "] \"" << h->getTitle() << "\"";
+                if (auto* v = h->getValueInterface()) text << " value \"" << v->getCurrentValueAsString() << "\"";
+                if (h->getTitle().trim().isEmpty()) text << "  <-- NO NAME";
+                text << "\n";
+            }
+            juce::File(walk).replaceWithText(text);
+            std::cout << "focus walk written" << std::endl;
+            juce::JUCEApplication::getInstance()->systemRequestedQuit();
+        });
+}
+
+MainComponent::~MainComponent() {
+    mDevices.removeAudioCallback(this);
+    mDevices.removeChangeListener(this);
+    saveSettings();
+}
+
+// ─── Layout ─────────────────────────────────────────────────────────────────
+void MainComponent::resized() {
+    auto r = getLocalBounds().reduced(16);
+    mTitle.setBounds(r.removeFromTop(40));
+    r.removeFromTop(6);
+    const int lw = 130, h = 30, gap = 8;
+    auto row = [&](juce::Component& c) { auto rr = r.removeFromTop(h); rr.removeFromLeft(lw); c.setBounds(rr); r.removeFromTop(gap); };
+    row(mStyle);
+    row(mTempo);
+    {
+        auto rr = r.removeFromTop(h + 6);
+        const int w = rr.getWidth() / 3;
+        mPlay.setBounds(rr.removeFromLeft(w).reduced(2));
+        mListen.setBounds(rr.removeFromLeft(w).reduced(2));
+        mTap.setBounds(rr.reduced(2));
+        r.removeFromTop(gap);
+    }
+    {
+        auto rr = r.removeFromTop(h);
+        const int w = rr.getWidth() / 2;
+        mFill.setBounds(rr.removeFromLeft(w).reduced(2));
+        mEnd.setBounds(rr.reduced(2));
+        r.removeFromTop(gap);
+    }
+    row(mFeel);
+    row(mFills);
+    mCountIn.setBounds(r.removeFromTop(h)); r.removeFromTop(2);
+    mMonitor.setBounds(r.removeFromTop(h)); r.removeFromTop(gap);
+    row(mVolume);
+    row(mPresets);
+    {
+        auto rr = r.removeFromTop(h);
+        const int w = rr.getWidth() / 4;
+        mSavePreset.setBounds(rr.removeFromLeft(w).reduced(2));
+        mDeletePreset.setBounds(rr.removeFromLeft(w).reduced(2));
+        mAudio.setBounds(rr.removeFromLeft(w).reduced(2));
+        mAbout.setBounds(rr.reduced(2));
+        r.removeFromTop(gap);
+    }
+    mStatus.setBounds(r.removeFromTop(h));
+}
+
+void MainComponent::paint(juce::Graphics& g) {
+    g.fillAll(getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId));
+}
+
+// ─── Keys ───────────────────────────────────────────────────────────────────
+bool MainComponent::keyPressed(const juce::KeyPress& key) {
+    const auto mods = key.getModifiers();
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    if (dynamic_cast<juce::TextEditor*>(focused) != nullptr) return false;   // typing a tempo or a name
+
+    if (key.isKeyCode(juce::KeyPress::spaceKey) && !mods.isAnyModifierKeyDown()) {
+        if (auto* b = dynamic_cast<juce::Button*>(focused)) { b->triggerClick(); return true; }
+        togglePlay();
+        return true;
+    }
+    if (key.isKeyCode(juce::KeyPress::upKey) && mods.isCommandDown()) { changeTempo(+1, true); return true; }
+    if (key.isKeyCode(juce::KeyPress::downKey) && mods.isCommandDown()) { changeTempo(-1, true); return true; }
+    if (key.isKeyCode(juce::KeyPress::pageUpKey)) { changeTempo(+10, true); return true; }
+    if (key.isKeyCode(juce::KeyPress::pageDownKey)) { changeTempo(-10, true); return true; }
+    if (mods.isCommandDown() && key.getKeyCode() >= '1' && key.getKeyCode() <= '9') {
+        const int i = key.getKeyCode() - '1';
+        if (i < (int) mLib.styles().size()) { mStyle.setSelectedItemIndex(i, juce::dontSendNotification); chooseStyle(i, true); }
+        return true;
+    }
+    if (mods.isAnyModifierKeyDown() && !mods.isShiftDown()) return false;
+    switch (juce::CharacterFunctions::toLowerCase(key.getTextCharacter())) {
+        case 'l': toggleListen(); return true;
+        case 'f': fill(); return true;
+        case 'e': ending(); return true;
+        case 't': tapTempo(); return true;
+        case 's': say(statusText()); return true;
+        default: break;
+    }
+    return false;
+}
+
+// ─── Actions ────────────────────────────────────────────────────────────────
+void MainComponent::say(const juce::String& text, bool interrupt) { ScreenReaderAnnouncer::announce(this, text, interrupt); }
+
+juce::String MainComponent::styleName(int i) const {
+    return (i >= 0 && i < (int) mLib.styles().size()) ? mLib.styles()[(size_t) i].name : juce::String();
+}
+
+void MainComponent::togglePlay() {
+    if (mListening) { stopListening("Stopped listening"); return; }
+    if (mLoadError.isNotEmpty()) { say(mLoadError); return; }
+    const auto st = mEngine.getState();
+    if (st == DrumEngine::State::stopped) {
+        mEngine.start();
+        say(mCountIn.getToggleState() ? "Counting in" : "Playing");
+    } else {
+        mEngine.stop();
+        say("Stopped");
+    }
+}
+
+void MainComponent::toggleListen() {
+    if (mLoadError.isNotEmpty()) { say(mLoadError); return; }
+    if (mListening) { stopListening("Stopped listening"); return; }
+    if (mEngine.getState() != DrumEngine::State::stopped) mEngine.stop();
+    auto* dev = mDevices.getCurrentAudioDevice();
+    if (dev == nullptr || dev->getActiveInputChannels().countNumberOfSetBits() == 0) {
+        say("No input is on. Choose your instrument's input in Audio settings first.");
+        return;
+    }
+    mFrameBuf.resize(2048);
+    while (mEngine.readFrames(mFrameBuf.data(), (int) mFrameBuf.size()) > 0) {}   // nothing old
+    mListener.begin(mEngine.getSampleRate());
+    mEngine.setListening(true);
+    mListening = true;
+    mListenStartMs = juce::Time::currentTimeMillis();
+    mListen.setButtonText("Stop listening (L)");
+    say("Listening. Start playing; the drums come in on the next bar.");
+}
+
+void MainComponent::stopListening(const juce::String& text) {
+    mListening = false;
+    mEngine.setListening(false);
+    mListener.cancel();
+    mListen.setButtonText("Listen and start (L)");
+    if (text.isNotEmpty()) say(text);
+}
+
+void MainComponent::fill() {
+    if (mEngine.getState() == DrumEngine::State::playing) { mEngine.requestFill(); say("Fill", false); }
+    else say("Not playing");
+}
+
+void MainComponent::ending() {
+    if (mEngine.getState() == DrumEngine::State::playing || mEngine.getState() == DrumEngine::State::countIn) {
+        mEngine.requestEnding();
+        mEndingAsked = true;
+        say("Ending", false);
+    } else say("Not playing");
+}
+
+void MainComponent::tapTempo() {
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (!mTaps.empty() && now - mTaps.back() > 2000.0) mTaps.clear();
+    mTaps.push_back(now);
+    if (mTaps.size() > 8) mTaps.erase(mTaps.begin());
+    if (mTaps.size() < 4) { say(juce::String((int) mTaps.size())); return; }
+    const double avg = (mTaps.back() - mTaps.front()) / (double) (mTaps.size() - 1);
+    setTempo(60000.0 / avg, true);
+}
+
+void MainComponent::setTempo(double bpm, bool speak) {
+    bpm = juce::jlimit(40.0, 240.0, std::round(bpm));
+    mTempo.setValue(bpm, juce::dontSendNotification);
+    mEngine.setTempo(bpm);
+    if (speak) say(juce::String((int) bpm));
+    saveSettings();
+}
+
+void MainComponent::changeTempo(double delta, bool speak) { setTempo(mTempo.getValue() + delta, speak); }
+
+void MainComponent::chooseStyle(int index, bool speak) {
+    if (index < 0) return;
+    mEngine.setStyle(index);
+    if (speak) say(styleName(index));
+    saveSettings();
+}
+
+// ─── Presets ────────────────────────────────────────────────────────────────
+static std::unique_ptr<juce::XmlElement> readPresets(juce::PropertiesFile* s) {
+    auto xml = s->getXmlValue("presets");
+    return xml != nullptr ? std::move(xml) : std::make_unique<juce::XmlElement>("Presets");
+}
+
+void MainComponent::refreshPresets() {
+    mPresets.clear(juce::dontSendNotification);
+    auto xml = readPresets(mProps.getUserSettings());
+    int id = 1;
+    for (auto* p : xml->getChildIterator())
+        mPresets.addItem(p->getStringAttribute("name"), id++);
+    mDeletePreset.setEnabled(mPresets.getNumItems() > 0);
+}
+
+void MainComponent::savePreset() {
+    auto* w = new juce::AlertWindow("Save as preset", "A name for this style and tempo:", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor("name", styleName(mStyle.getSelectedItemIndex()) + " " + juce::String((int) mTempo.getValue()), "Preset name");
+    w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int result) {
+        const auto name = w->getTextEditorContents("name").trim();
+        if (result != 1 || name.isEmpty()) return;
+        auto* settings = mProps.getUserSettings();
+        auto xml = readPresets(settings);
+        for (auto* p : xml->getChildIterator())
+            if (p->getStringAttribute("name") == name) { xml->removeChildElement(p, true); break; }
+        auto* p = xml->createNewChildElement("Preset");
+        p->setAttribute("name", name);
+        p->setAttribute("style", mLib.styles().empty() ? juce::String() : mLib.styles()[(size_t) juce::jmax(0, mStyle.getSelectedItemIndex())].key);
+        p->setAttribute("tempo", (int) mTempo.getValue());
+        p->setAttribute("feel", mFeel.getSelectedItemIndex());
+        p->setAttribute("fills", mFills.getSelectedItemIndex());
+        settings->setValue("presets", xml.get());
+        settings->saveIfNeeded();
+        refreshPresets();
+        say("Saved " + name);
+    }), true);
+}
+
+void MainComponent::applyPreset(int index) {
+    if (index < 0) return;
+    auto xml = readPresets(mProps.getUserSettings());
+    auto* p = xml->getChildElement(index);
+    if (p == nullptr) return;
+    const int style = mLib.indexOf(p->getStringAttribute("style"));
+    if (style >= 0) { mStyle.setSelectedItemIndex(style, juce::dontSendNotification); chooseStyle(style, false); }
+    setTempo(p->getIntAttribute("tempo", 100), false);
+    mFeel.setSelectedItemIndex(p->getIntAttribute("feel", 1), juce::sendNotificationSync);
+    mFills.setSelectedItemIndex(p->getIntAttribute("fills", 2), juce::sendNotificationSync);
+}
+
+void MainComponent::deletePreset() {
+    const int index = mPresets.getSelectedItemIndex();
+    if (index < 0) { say("Choose the preset to delete in Presets first"); return; }
+    const auto name = mPresets.getItemText(index);
+    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Delete preset", "Delete the preset \"" + name + "\"?",
+        "Delete", "Cancel", this, juce::ModalCallbackFunction::create([this, index, name](int result) {
+            if (result != 1) return;
+            auto* settings = mProps.getUserSettings();
+            auto xml = readPresets(settings);
+            if (auto* p = xml->getChildElement(index)) xml->removeChildElement(p, true);
+            settings->setValue("presets", xml.get());
+            settings->saveIfNeeded();
+            refreshPresets();
+            say("Deleted " + name);
+        }));
+}
+
+// ─── Dialogs ────────────────────────────────────────────────────────────────
+void MainComponent::showAudioSettings() {
+    auto* sel = new juce::AudioDeviceSelectorComponent(mDevices, 0, 2, 2, 2, false, false, true, false);
+    sel->setSize(520, 420);
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned(sel);
+    o.dialogTitle = "Audio settings: choose your audio interface, its output, and the input your instrument is on";
+    o.componentToCentreAround = this;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    o.launchAsync();
+}
+
+void MainComponent::showAbout() {
+    juce::String text;
+    text << "Drum Buddy " << JUCE_APPLICATION_VERSION_STRING << ": a drummer to play along with.\n\n"
+         << keyHelp() << "\n\n"
+         << "Drums: " << (mEngine.getKit() != nullptr ? mEngine.getKit()->getCredit() : juce::String()) << "\n\n"
+         << mLib.getCredit() << "\n\n"
+         << "Made by BlindRyan with Claude. Free software (GPL 3).";
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "About Drum Buddy", text, "Close", this);
+}
+
+// ─── Audio ──────────────────────────────────────────────────────────────────
+void MainComponent::audioDeviceIOCallbackWithContext(const float* const* in, int numIn, float* const* out, int numOut,
+                                                     int numSamples, const juce::AudioIODeviceCallbackContext&) {
+    mEngine.process(in, numIn, out, numOut, numSamples);
+}
+
+void MainComponent::audioDeviceAboutToStart(juce::AudioIODevice* device) {
+    mEngine.prepare(device->getCurrentSampleRate());
+}
+
+void MainComponent::changeListenerCallback(juce::ChangeBroadcaster*) {
+    loadKitForCurrentRate();
+    saveSettings();
+}
+
+void MainComponent::loadKitForCurrentRate() {
+    auto* dev = mDevices.getCurrentAudioDevice();
+    const double rate = dev != nullptr ? dev->getCurrentSampleRate() : 44100.0;
+    if (rate <= 0 || (mEngine.getKit() != nullptr && std::abs(rate - mKitRate) < 1.0)) return;
+    auto kit = std::make_unique<DrumKit>();
+    juce::String err;
+    if (!kit->load(mDataDir.getChildFile("kit"), rate, err)) { mLoadError = err; return; }
+    mKitRate = rate;
+    mEngine.setKit(std::move(kit));
+}
+
+// ─── Status ─────────────────────────────────────────────────────────────────
+juce::String MainComponent::statusText() const {
+    if (mLoadError.isNotEmpty()) return mLoadError;
+    const juce::String style = styleName(mEngine.getStyle());
+    const juce::String tempo = juce::String((int) std::round(mEngine.getTempo())) + " BPM";
+    if (mListening) return mListener.getStatus() == TempoListener::Status::hearing ? "Listening: hearing you" : "Listening: waiting for you to play";
+    switch (mEngine.getState()) {
+        case DrumEngine::State::stopped: return "Stopped. " + style + ", " + tempo;
+        case DrumEngine::State::waiting: return "Coming in on the next bar, " + tempo;
+        case DrumEngine::State::countIn: return "Counting in, " + tempo;
+        case DrumEngine::State::playing: return "Playing " + style + ", " + tempo + ", bar " + juce::String(mEngine.getBar());
+    }
+    return {};
+}
+
+void MainComponent::timerCallback() {
+    if (mListening) {
+        mFrameBuf.resize(2048);
+        int n;
+        while ((n = mEngine.readFrames(mFrameBuf.data(), (int) mFrameBuf.size())) > 0)
+            if (mListener.addFrames(mFrameBuf.data(), n)) break;
+        if (mListener.getStatus() == TempoListener::Status::found) {
+            const auto& r = mListener.getResult();
+            auto* dev = mDevices.getCurrentAudioDevice();
+            const juce::int64 latency = dev != nullptr ? dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples() : 0;
+            const auto rate = mEngine.getSampleRate();
+            // The next bar line that can still be reached: at least a quarter second from now
+            const juce::int64 downbeat = mListener.nextDownbeatAfter(mEngine.getClock() + latency + (juce::int64) (0.25 * rate));
+            const double bpm = juce::jlimit(40.0, 240.0, r.bpm);
+            mEngine.startAt(downbeat - latency, bpm);
+            mTempo.setValue(std::round(bpm), juce::dontSendNotification);
+            stopListening({});
+            say("Heard " + juce::String((int) std::round(bpm)) + " beats per minute", false);
+        } else if (juce::Time::currentTimeMillis() - mListenStartMs > 60000) {
+            stopListening("Stopped listening: no steady beat heard");
+        }
+    }
+    const int st = (int) mEngine.getState();
+    if (st != mLastState) {
+        const bool playing = st != (int) DrumEngine::State::stopped;
+        mPlay.setButtonText(playing ? "Stop (Space)" : "Start (Space)");
+        if (!playing && mEndingAsked) say("Ended", false);   // the last crash has been played
+        if (!playing) mEndingAsked = false;
+        mLastState = st;
+    }
+    const auto s = statusText();
+    if (mStatus.getText() != s) mStatus.setText(s, juce::dontSendNotification);
+}
+
+void MainComponent::saveSettings() {
+    if (!mReady) return;   // not while the settings are being put back
+    auto* s = mProps.getUserSettings();
+    const int style = mStyle.getSelectedItemIndex();
+    if (style >= 0 && style < (int) mLib.styles().size()) s->setValue("style", mLib.styles()[(size_t) style].key);
+    s->setValue("tempo", mTempo.getValue());
+    s->setValue("feel", mFeel.getSelectedItemIndex());
+    s->setValue("fills", mFills.getSelectedItemIndex());
+    s->setValue("countIn", mCountIn.getToggleState());
+    s->setValue("monitor", mMonitor.getToggleState());
+    s->setValue("volumeDb", mVolume.getValue());
+    if (auto xml = mDevices.createStateXml()) s->setValue("audio", xml.get());
+    s->saveIfNeeded();
+}
+
+} // namespace drumbuddy

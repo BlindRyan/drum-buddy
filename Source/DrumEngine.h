@@ -69,6 +69,8 @@ private:
     void playHits(const BarRef& b, double from, double to, double shift, int sampleStart, double spb);
     const Style* currentStyle() const;
     void analyseInput(const float* const* in, int numIn, int numSamples);
+    void limit(juce::AudioBuffer<float>& b, int n);
+    float mLimitGain = 1.0f;
 
     const GrooveLibrary* mLib = nullptr;
     std::unique_ptr<DrumKit> mKit, mOldKit;

@@ -1,0 +1,13 @@
+DRUM BUDDY CREDITS
+
+Drum sounds: the DRSKit by the DrumGizmo team (Lars Muldjord, Bent Bisballe Nyeng) with Jes Eiler of
+DRSDrums, SFZ port by kinwie. Creative Commons Attribution 4.0 (CC BY 4.0).
+https://drumgizmo.org  https://github.com/sfzinstruments/drumgizmo.drskit
+Mixed from its 13 microphones to stereo for Drum Buddy.
+
+Grooves: played by professional drummers, from the Groove MIDI Dataset by Google (Jon Gillick, Adam Roberts,
+Jesse Engel, Douglas Eck, David Bamman: "Learning to Groove with Inverse Sequence Transformations", ICML 2019).
+Creative Commons Attribution 4.0 (CC BY 4.0). https://magenta.tensorflow.org/datasets/groove
+
+Made with JUCE (GPL 3). Drum Buddy is free software under the GNU General Public License version 3.
+Made by BlindRyan with Claude.

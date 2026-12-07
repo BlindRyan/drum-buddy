@@ -1,0 +1,95 @@
+# Builds Drum Buddy for Windows (64-bit) with its drum kit and grooves, and publishes it as a release when
+# main changes.
+name: Build
+on:
+  push:
+    branches: [ "**" ]
+    paths-ignore: [ "data/grooves-report.txt" ]
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build stamp
+        id: stamp
+        shell: pwsh
+        run: |
+          $stamp = (Get-Date).ToUniversalTime().ToString("yyyy.MM.dd.HHmm")
+          "stamp=$stamp" >> $env:GITHUB_OUTPUT
+
+      # The drum kit: the DRSKit (DrumGizmo team, CC BY 4.0), mixed from its 13 microphones to stereo.
+      # Kept between builds; made again only when tools/make_kit.py changes.
+      - name: Drum kit from the cache
+        id: kitcache
+        uses: actions/cache@v4
+        with:
+          path: kit
+          key: kit-${{ hashFiles('tools/make_kit.py') }}
+
+      - name: Make the drum kit
+        if: steps.kitcache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          pip install soundfile numpy
+          git clone --depth 1 https://github.com/sfzinstruments/drumgizmo.drskit drskit
+          python tools/make_kit.py drskit/DrumGizmo/DRSKit kit
+
+      - name: Get Steinberg's ASIO SDK (for low latency with audio interfaces)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -MaximumRedirection 10
+          Expand-Archive asiosdk.zip -DestinationPath asiotmp
+          $common = Get-ChildItem -Path asiotmp -Recurse -Directory -Filter common | Where-Object { Test-Path (Join-Path $_.FullName "asio.h") } | Select-Object -First 1
+          if (-not $common) { throw "ASIO SDK: no common\asio.h found" }
+          "ASIO_DIR=$($common.Parent.FullName)" >> $env:GITHUB_ENV
+
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 "-DASIO_SDK_DIR=${{ env.ASIO_DIR }}"
+
+      - name: Build
+        run: cmake --build build --config Release --target DrumBuddy --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "Drum Buddy"
+          New-Item -ItemType Directory "$out/DrumBuddyData" | Out-Null
+          Copy-Item "build/DrumBuddy_artefacts/Release/Drum Buddy.exe" $out
+          Copy-Item -Recurse kit "$out/DrumBuddyData/kit"
+          Copy-Item data/grooves.json "$out/DrumBuddyData/"
+          Copy-Item README.txt, CREDITS.txt, LICENSE $out
+          Compress-Archive -Path $out -DestinationPath Drum-Buddy-Windows.zip
+          Get-Item Drum-Buddy-Windows.zip
+
+      # Checks the drummer plays (renders a few bars) and lists what a screen reader is told at every Tab stop
+      - name: Check
+        shell: pwsh
+        run: |
+          $exe = "Drum Buddy/Drum Buddy.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--render","check.wav","--style","rock","--tempo","100","--bars","4" -NoNewWindow -Wait -PassThru -RedirectStandardOutput render.txt
+          Get-Content render.txt
+          if (-not (Test-Path check.wav)) { throw "Rendering failed" }
+          $env:DRUMBUDDY_FOCUSWALK = "$PWD/focuswalk.txt"
+          $app = Start-Process -FilePath $exe -PassThru
+          for ($i = 0; $i -lt 30 -and -not (Test-Path focuswalk.txt); $i++) { Start-Sleep 1 }
+          if (-not $app.HasExited) { $app.Kill() }
+          if (Test-Path focuswalk.txt) { Get-Content focuswalk.txt } else { Write-Host "No focus walk" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Drum-Buddy-Windows
+          path: Drum-Buddy-Windows.zip
+
+      - name: Publish the release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $stamp = "${{ steps.stamp.outputs.stamp }}"
+          gh release create $stamp Drum-Buddy-Windows.zip --target "${{ github.sha }}" --title "Drum Buddy (build $stamp)" --notes "Drum Buddy for Windows. Unzip it, open the Drum Buddy folder and run Drum Buddy.exe. README.txt has the keys."

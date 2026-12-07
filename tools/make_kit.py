@@ -6,7 +6,7 @@ down to stereo the way an engineer would mix a real kit, keeps every velocity la
 round-robin takes of each, trims the silent tails and writes
 
     <out>/kit.json                       which hits make up each drum, by velocity
-    <out>/<piece>/<layer>-<take>.flac    stereo, 44.1 kHz, 24-bit
+    <out>/<piece>/<layer>-<take>.flac    stereo, 44.1 kHz, 16-bit
 
 Usage: make_kit.py <DRSKit folder (the one with Data and Samples)> <out folder>
 """
@@ -160,7 +160,7 @@ def main():
             files = []
             for ti, x in enumerate(takes):
                 name = f"{piece}/{li + 1:02d}-{ti + 1}.flac"
-                sf.write(os.path.join(out_dir, name), np.clip(x * scale, -1.0, 1.0), SR, subtype="PCM_24")
+                sf.write(os.path.join(out_dir, name), np.clip(x * scale, -1.0, 1.0), SR, subtype="PCM_16")
                 total += os.path.getsize(os.path.join(out_dir, name))
                 files.append(name)
             entry.append({"lo": lo, "hi": hi, "files": files})
