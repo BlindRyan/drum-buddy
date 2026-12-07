@@ -60,6 +60,15 @@ void DrumEngine::updateHarmony() {
     for (int i = 0; i < mProgLen; ++i) mProg[(size_t) i] = bars[(size_t) i];
 }
 
+bool DrumEngine::getChordAt(int bar, int beat, Chord& c) const {
+    if (bar < 0 || beat < 0 || beat > 7) return false;
+    const int v = mBeatChords[(size_t) ((bar % 8) * 8 + beat)].load();
+    if ((v >> 8) != bar || (v & 0xff) == 255) return false;
+    c.root = (v & 0xff) / 16;
+    c.quality = (Quality) ((v & 0xff) % 16);
+    return true;
+}
+
 bool DrumEngine::getCurrentChord(Chord& c) const {
     const int code = mChordCode.load();
     if (code < 0 || (getState() != State::playing)) return false;
@@ -68,20 +77,148 @@ bool DrumEngine::getCurrentChord(Chord& c) const {
     return true;
 }
 
+void DrumEngine::setPrediction(int bar, const BarChords& chords) {
+    {
+        const juce::SpinLock::ScopedLockType lock(mHarmonyLock);
+        auto& slot = mPredictions[(size_t) (((bar % 8) + 8) % 8)];
+        slot.bar = bar;
+        slot.chords = chords;
+    }
+    mReplanNext.store(true);
+}
+
+void DrumEngine::requestChordChange(int bar, double beat, const Chord& c) {
+    const juce::int64 packed = ((juce::int64) bar << 24) | ((juce::int64) juce::jlimit(0, 255, (int) std::lround(beat * 16)) << 8) | (c.root * 16 + (int) c.quality);
+    mChangeRequest.store(packed);
+}
+
+bool DrumEngine::getTimeline(int& bar, juce::int64& barStartClock, double& spb, int& bpb) const {
+    if (getState() != State::playing) return false;
+    for (int tries = 0; tries < 3; ++tries) {
+        bar = mTimelineBar.load();
+        barStartClock = mBarStartClock.load();
+        if (bar == mTimelineBar.load()) break;
+    }
+    spb = mSampleRate * 60.0 / mTempo.load();
+    bpb = (int) beatsPerBar();
+    return true;
+}
+
+void DrumEngine::markBarStart(juce::int64 clock) {
+    mBarStartClock.store(clock);
+    mTimelineBar.store(mBarNumber.load());
+}
+
+void DrumEngine::setCapture(bool on) {
+    if (on && !mCapture.load()) mCapReset.store(true);
+    mCapture.store(on);
+}
+
+// The input, mixed to mono and brought down to about 11 kHz (averaging, which also filters the highs away)
+void DrumEngine::capture(const float* const* in, int numIn, int numSamples) {
+    if (!mCapture.load() || in == nullptr || numIn <= 0) return;
+    if (mCapReset.exchange(false)) {
+        mCapFifo.reset();
+        mDecimPos = 0;
+        mDecimAcc = 0.0f;
+        mCapWriteClock = mBlockClock;
+        mCapClock.store(mBlockClock);
+    }
+    int s1, n1, s2, n2;
+    mCapFifo.prepareToWrite(numSamples / mDecim + 1, s1, n1, s2, n2);
+    int written = 0;
+    for (int i = 0; i < numSamples; ++i) {
+        float x = 0.0f;
+        int used = 0;
+        for (int ch = 0; ch < numIn; ++ch) if (in[ch] != nullptr) { x += in[ch][i]; ++used; }
+        mDecimAcc += used > 0 ? x / (float) used : 0.0f;
+        if (++mDecimPos >= mDecim) {
+            const float v = mDecimAcc / (float) mDecim;
+            mDecimAcc = 0.0f;
+            mDecimPos = 0;
+            if (written < n1) mCapBuf[(size_t) (s1 + written)] = v;
+            else if (written < n1 + n2) mCapBuf[(size_t) (s2 + written - n1)] = v;
+            else { mCapReset.store(true); break; }   // the reader has fallen behind: start again
+            ++written;
+        }
+    }
+    mCapFifo.finishedWrite(written);
+}
+
+int DrumEngine::readCapture(float* dest, int max, juce::int64& clockOfFirst) {
+    clockOfFirst = mCapClock.load();
+    int s1, n1, s2, n2;
+    mCapFifo.prepareToRead(max, s1, n1, s2, n2);
+    for (int i = 0; i < n1; ++i) dest[i] = mCapBuf[(size_t) (s1 + i)];
+    for (int i = 0; i < n2; ++i) dest[n1 + i] = mCapBuf[(size_t) (s2 + i)];
+    mCapFifo.finishedRead(n1 + n2);
+    mCapClock.store(clockOfFirst + (juce::int64) (n1 + n2) * mDecim);
+    return n1 + n2;
+}
+
+// The player changed chord: the band changes too, from the beat asked for, letting go of what it was holding
+void DrumEngine::applyChordChange() {
+    const juce::int64 req = mChangeRequest.exchange(-1);
+    if (req < 0) return;
+    const int bar = (int) (req >> 24);
+    const double beat = ((req >> 8) & 0xff) / 16.0;
+    const int c = (int) (req & 0xff);
+    const Chord chord { c / 16, (Quality) (c % 16) };
+    BarRef* target = mCur.barNumber == bar ? &mCur : (mNext.barNumber == bar ? &mNext : nullptr);
+    if (target == nullptr || target->countIn || target->endHit || target->isFill) return;
+    if (target == &mCur && beat <= mBeat + 0.02) return;   // too late
+    BarRef changed = *target;
+    if (beat <= 0.01) { changed.chords.a = changed.chords.b = chord; changed.chords.changeBeat = 99.0; }
+    else { changed.chords.b = chord; changed.chords.a = target->chords.at(beat - 0.01); changed.chords.changeBeat = beat; }
+    changed.silent = false;
+    planBand(changed, &changed.chords);
+    // Keep what was already planned before the change, then the new chord's notes from it on
+    BandBar merged;
+    for (int i = 0; i < target->band.count; ++i) if (target->band.notes[(size_t) i].beat < beat - 0.01) merged.add(target->band.notes[(size_t) i]);
+    for (int i = 0; i < changed.band.count; ++i) if (changed.band.notes[(size_t) i].beat >= beat - 0.01) merged.add(changed.band.notes[(size_t) i]);
+    target->band = merged;
+    target->chords = changed.chords;
+    target->silent = false;
+    target->releaseAt = beat;
+}
+
 // The band's notes for a bar: its chords from the progression, and its parts written around the drums
-void DrumEngine::planBand(BarRef& b) {
+void DrumEngine::planBand(BarRef& b, const BarChords* given) {
     b.band.count = 0;
+    b.releaseAt = 99.0;
     const Key key = getKey();
     BarChords next;
     {
         const juce::SpinLock::ScopedTryLockType lock(mHarmonyLock);
         if (!lock.isLocked()) return;
-        const int L = mProgLen;
-        const int i = (((b.barNumber - 1 + mProgOffset) % L) + L) % L;
-        b.chords = mProg[(size_t) i];
-        next = mProg[(size_t) ((i + 1) % L)];
+        if (following()) {
+            // What the player is expected to play: the prediction for this bar, or else the last chord heard
+            const auto& p = mPredictions[(size_t) (((b.barNumber % 8) + 8) % 8)];
+            const auto& pn = mPredictions[(size_t) ((((b.barNumber + 1) % 8) + 8) % 8)];
+            const int heard = mHeardCode.load();
+            b.silent = false;
+            if (given != nullptr) b.chords = *given;
+            else if (p.bar == b.barNumber) b.chords = p.chords;
+            else if (heard >= 0) { b.chords.a = b.chords.b = Chord { heard / 16, (Quality) (heard % 16) }; b.chords.changeBeat = 99.0; }
+            else b.silent = true;
+            next = pn.bar == b.barNumber + 1 ? pn.chords : b.chords;
+            next.a = next.a;   // (the first chord of the next bar, for lines that lead into it)
+            if (b.silent && !b.endHit) return;
+        } else {
+            const int L = mProgLen;
+            const int i = (((b.barNumber - 1 + mProgOffset) % L) + L) % L;
+            b.chords = given != nullptr ? *given : mProg[(size_t) i];
+            next = mProg[(size_t) ((i + 1) % L)];
+        }
     }
-    if (b.endHit) { b.chords.a = b.chords.b = Chord { key.tonic, key.minor ? Quality::minor : Quality::major }; b.chords.changeBeat = 99.0; }
+    if (b.endHit) {
+        // The last chord: the key's own chord (when following, the chord the player has come back to)
+        Chord last { key.tonic, key.minor ? Quality::minor : Quality::major };
+        if (following() && mHeardCode.load() >= 0) last = Chord { mHeardCode.load() / 16, (Quality) (mHeardCode.load() % 16) };
+        if (last.quality == Quality::dom7) last.quality = Quality::major;
+        b.chords.a = b.chords.b = last;
+        b.chords.changeBeat = 99.0;
+    }
     if (b.countIn || !bandOn()) return;
     const Style* s = currentStyle();
     Band::Context c;
@@ -115,6 +252,8 @@ void DrumEngine::planBand(BarRef& b) {
 void DrumEngine::prepare(double sampleRate) {
     mSampleRate = sampleRate;
     mBandVoices.prepare(sampleRate);
+    mDecim = juce::jmax(1, (int) std::lround(sampleRate / 11025.0));
+    mCapReset.store(true);
     mHop = juce::jmax(64, (int) std::lround(sampleRate * 0.01));
     mHopPos = 0;
     mHopEnergy = 0.0;
@@ -316,15 +455,17 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
     }
     if (const int req = mStartRequest.exchange(0)) {
         if (req == 2) mState.store((int) State::waiting);
-        else beginPlaying(mCountIn.load());
+        else { beginPlaying(mCountIn.load()); markBarStart(mClock.load()); }
     }
 
     const juce::int64 clock = mClock.load();
+    mBlockClock = clock;
+    capture(in, numIn, numSamples);
     int pos = 0;
     if (mState.load() == (int) State::waiting) {
         const juce::int64 startAt = mStartClock.load();
         if (startAt >= clock + numSamples) pos = numSamples;   // not yet
-        else { pos = (int) juce::jmax((juce::int64) 0, startAt - clock); beginPlaying(false); }
+        else { pos = (int) juce::jmax((juce::int64) 0, startAt - clock); beginPlaying(false); markBarStart(clock + pos); }
     }
 
     if (mEndRequest.exchange(false) && (mState.load() == (int) State::playing || mState.load() == (int) State::countIn)) {
@@ -350,6 +491,12 @@ double DrumEngine::beatsPerBar() const {
 // Plays from sample pos to the end of the block, a bar at a time
 void DrumEngine::runBars(int pos, int numSamples) {
     const double bpb = beatsPerBar();
+    if (mState.load() == (int) State::playing || mState.load() == (int) State::countIn) {
+        // New expectations from the listener: the next bar is planned again if there is still time
+        if (mReplanNext.exchange(false) && !mNext.countIn && !mNext.endHit && !mNext.isFill && mBeat < bpb - kEarly - 0.05)
+            planBand(mNext);
+        applyChordChange();
+    }
     while (pos < numSamples && (mState.load() == (int) State::playing || mState.load() == (int) State::countIn)) {
         const double spb = mSampleRate * 60.0 / mTempo.load();
         // A fill asked for during this bar replaces the next bar, if there is still time before it
@@ -361,13 +508,21 @@ void DrumEngine::runBars(int pos, int numSamples) {
         const int toBarEnd = juce::jmax(1, (int) std::ceil(beatsLeft * spb - 1e-9));
         const int chunk = juce::jmin(numSamples - pos, toBarEnd);
         const double to = mBeat + chunk / spb;
+        if (mCur.releaseAt >= mBeat && mCur.releaseAt < to) { mBandVoices.allNotesOff(false); mCur.releaseAt = 99.0; }
         playHits(mCur, mBeat, to, 0.0, pos, spb);
         playHits(mNext, mBeat, to, bpb, pos, spb);   // the next bar's hits played just before its first beat
-        if (!mCur.countIn) { const Chord& ch = mCur.chords.at(mBeat); mChordCode.store(ch.root * 16 + (int) ch.quality); }
+        if (!mCur.countIn) {
+            const Chord& ch = mCur.chords.at(mBeat);
+            const int code = mCur.silent ? 255 : ch.root * 16 + (int) ch.quality;
+            mChordCode.store(mCur.silent ? -1 : code);
+            const int beatIndex = juce::jlimit(0, 7, (int) mBeat);
+            mBeatChords[(size_t) ((mCur.barNumber % 8) * 8 + beatIndex)].store((mCur.barNumber << 8) | code);
+        }
         mBeat = to;
         pos += chunk;
         if (chunk == toBarEnd) {
             advanceBar();
+            markBarStart(mBlockClock + pos);
             mHostBarStart += bpb;
             if (mState.load() == (int) State::stopped) break;
         }
@@ -385,13 +540,21 @@ void DrumEngine::alignToHostBar(double barStart, double bpb) {
 // ─── In a DAW (the plugin) ─────────────────────────────────────────────────
 // The drums play while the host plays, locked to its bars: they start with the transport (a crash if that is
 // on a bar line), follow its tempo, and find their place again after a loop or a jump.
-void DrumEngine::processHost(float* const* out, int numOut, int numSamples, const HostPosition& hp) {
+void DrumEngine::processHost(const float* const* in, int numIn, float* const* out, int numOut, int numSamples, const HostPosition& hp) {
+    mBlockClock = mClock.load();
+    capture(in, numIn, numSamples);   // before the output is written: in and out may share buffers
+    // How loud the player is (for waiting): the loudest sample of the block
+    float inPeak = 0.0f;
+    if (in != nullptr) for (int ch = 0; ch < numIn; ++ch) if (in[ch] != nullptr) inPeak = juce::jmax(inPeak, juce::FloatVectorOperations::findMaximum(in[ch], numSamples), -juce::FloatVectorOperations::findMinimum(in[ch], numSamples));
     juce::AudioBuffer<float> outBuf(const_cast<float**>(out), numOut, numSamples);
     outBuf.clear();
     const juce::SpinLock::ScopedTryLockType lock(mKitLock);
-    if (!lock.isLocked()) return;
+    if (!lock.isLocked()) { mClock.store(mClock.load() + numSamples); return; }
 
     if (!hp.playing) {
+        mWaiting.store(false);
+        mStartAtHostBar = -1;
+        mHeardBlocks = 0;
         if (mHostPlaying) {
             mHostPlaying = false;
             mState.store((int) State::stopped);
@@ -405,12 +568,26 @@ void DrumEngine::processHost(float* const* out, int numOut, int numSamples, cons
                                     ? hp.barStartPpq
                                     : std::floor(hp.ppq / bpb + 1e-9) * bpb;
         const double hostBeat = juce::jlimit(0.0, bpb - 1e-6, hp.ppq - barStart);
-        if (!mHostPlaying) {
+        const juce::int64 hostBar = (juce::int64) std::llround(barStart / bpb);
+        if (!mHostPlaying && mWaitForPlayer.load()) {
+            // Waiting for the player: silence until they play, then a bar of listening, then everyone comes in
+            mWaiting.store(true);
+            if (mStartAtHostBar < 0) {
+                mHeardBlocks = inPeak > 0.02f ? mHeardBlocks + 1 : 0;
+                if (mHeardBlocks * numSamples > (int) (0.04 * mSampleRate))
+                    mStartAtHostBar = hostBar + (hostBeat < 1.0 ? 1 : 2);   // started near the one: the next bar
+            }
+            if (mStartAtHostBar >= 0 && hostBar >= mStartAtHostBar) mWaiting.store(false);
+        }
+        if (!mHostPlaying && !mWaiting.load()) {
             mHostPlaying = true;
             beginPlaying(false);
             mBeat = hostBeat;
             mHostBarStart = barStart;
             alignToHostBar(barStart, bpb);
+            markBarStart(mBlockClock - (juce::int64) (hostBeat * mSampleRate * 60.0 / hp.bpm));
+        } else if (!mHostPlaying) {
+            // still waiting
         } else if (mState.load() == (int) State::playing) {
             const bool slightlyAhead = std::abs(barStart + bpb - mHostBarStart) < 1e-3 && mBeat < 0.05 && hostBeat > bpb - 0.05;
             if (slightlyAhead) {
@@ -422,6 +599,7 @@ void DrumEngine::processHost(float* const* out, int numOut, int numSamples, cons
                 mHostBarStart = barStart;
                 mBeat = hostBeat;
                 if (!justNext) alignToHostBar(barStart, bpb);
+                markBarStart(mBlockClock - (juce::int64) (hostBeat * mSampleRate * 60.0 / hp.bpm));
             } else if (std::abs(hostBeat - mBeat) > 0.02) {
                 mBeat = hostBeat;   // drifted or moved within the bar
             }

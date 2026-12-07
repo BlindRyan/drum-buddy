@@ -6,10 +6,11 @@
 #pragma once
 
 #include "DrumEngine.h"
+#include "LiveListener.h"
 
 namespace drumbuddy {
 
-class DrumBuddyProcessor : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener {
+class DrumBuddyProcessor : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::Timer {
 public:
     DrumBuddyProcessor();
     ~DrumBuddyProcessor() override;
@@ -24,6 +25,7 @@ public:
 
     const juce::String getName() const override { return "1 Man Band"; }
     bool acceptsMidi() const override { return false; }
+    LiveListener& live() { return mLive; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 2.0; }
@@ -48,6 +50,8 @@ public:
 
 private:
     void parameterChanged(const juce::String& id, float value) override;
+    void timerCallback() override;
+    bool listeningForChords() const;
     void applyParams();
     juce::AudioProcessorValueTreeState::ParameterLayout makeLayout();
     void loadKit(double sampleRate);
@@ -75,6 +79,9 @@ private:
     std::atomic<bool> mHostIsPlaying { false };
 
     juce::AudioProcessorValueTreeState mParams;
+    LiveListener mLive { mEngine };
+    double mRate = 44100.0;
+    bool mWasPlaying = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DrumBuddyProcessor)
 };

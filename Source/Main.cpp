@@ -5,6 +5,8 @@
 //   --data <folder>            where kit/ and grooves.json are
 
 #include "MainComponent.h"
+#include "ChordListener.h"
+#include "LiveListener.h"
 
 using namespace drumbuddy;
 
@@ -113,7 +115,7 @@ static int runHostTest(const juce::StringArray& args) {
             DrumEngine::HostPosition hp;
             hp.playing = playing; hp.bpm = bpm; hp.ppq = ppq;
             hp.barStartPpq = std::floor(ppq / 4.0 + 1e-9) * 4.0;
-            engine.processHost(tmp.getArrayOfWritePointers(), 2, block, hp);
+            engine.processHost(nullptr, 0, tmp.getArrayOfWritePointers(), 2, block, hp);
             for (int ch = 0; ch < 2; ++ch) all.copyFrom(ch, written, tmp, ch, 0, block);
             if (engine.getBar() != lastBar || (int) engine.getState() != lastState)
                 std::cout << "host ppq " << juce::String(ppq, 3) << ": drummer bar " << engine.getBar() << ", state " << (int) engine.getState() << std::endl;
@@ -134,6 +136,190 @@ static int runHostTest(const juce::StringArray& args) {
     std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(out), rate, 2, 24, {}, 0));
     if (w != nullptr) w->writeFromAudioSampleBuffer(all, 0, written);
     std::cout << "peak " << juce::Decibels::gainToDecibels(all.getMagnitude(0, written)) << " dB" << std::endl;
+    return 0;
+}
+
+// Test aid: the chords heard in a recording that starts on a bar line at a known tempo, a bar per line
+static int runChordTest(const juce::StringArray& args) {
+    const juce::File in = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--chord-test", ""));
+    const double bpm = argAfter(args, "--tempo", "100").getDoubleValue();
+    const int keyIndex = argAfter(args, "--key", "-1").getIntValue();
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(in));
+    if (r == nullptr) { std::cerr << "Can't read " << in.getFullPathName() << std::endl; return 1; }
+    const int n = (int) r->lengthInSamples;
+    juce::AudioBuffer<float> b((int) r->numChannels, n);
+    r->read(&b, 0, n, 0, true, true);
+    const int decim = juce::jmax(1, (int) std::lround(r->sampleRate / 11025.0));
+    std::vector<float> mono((size_t) (n / decim));
+    for (size_t i = 0; i < mono.size(); ++i) {
+        float s = 0;
+        for (int k = 0; k < decim; ++k) for (int ch = 0; ch < b.getNumChannels(); ++ch) s += b.getSample(ch, (int) i * decim + k);
+        mono[i] = s / (float) (decim * b.getNumChannels());
+    }
+    ChromaAnalyser an;
+    an.prepare(r->sampleRate, decim);
+    an.push(mono.data(), (int) mono.size(), 0);
+    const double spb = r->sampleRate * 60.0 / bpm;
+    std::optional<Key> key;
+    if (keyIndex >= 0) key = Key::fromIndex(keyIndex);
+    KeyFinder kf;
+    ChordFollower follower;
+    const int halves = (int) (n / (2.0 * spb));
+    juce::String line;
+    for (int h = 0; h < halves; ++h) {
+        Chroma c {}, bass {};
+        const bool heard = beatChroma(an.frames(), (juce::int64) (h * 2 * spb), (juce::int64) ((h + 1) * 2 * spb), r->sampleRate, an.noiseFloor(), c, bass);
+        if (heard) kf.add(c, 1.0f);
+        float kconf = 0;
+        const auto heardKey = kf.key(kconf);
+        const auto g = guessChord(c, bass, key ? key : (kconf > 0.08f ? heardKey : std::nullopt));
+        const bool ok = heard && g.confidence > 0.02f;
+        follower.halfHeard(h / 2 + 1, h % 2, ok ? std::optional<Chord>(g.chord) : std::nullopt);
+        line << (ok ? g.chord.symbol() : juce::String("-")) << " ";
+        if (h % 2 == 1) {
+            const auto p = follower.predict(h / 2 + 2);
+            std::cout << "bar " << (h / 2 + 1) << ": " << line << "  cycle " << follower.cycleLength()
+                      << ", next bar predicted " << (p ? p->a.symbol() + (p->changeBeat < 4 ? " " + p->b.symbol() : juce::String()) : juce::String("?")) << std::endl;
+            line.clear();
+        }
+    }
+    float kc = 0;
+    if (auto k = kf.key(kc)) std::cout << "key heard: " << k->name() << " (confidence " << kc << ")" << std::endl;
+    return 0;
+}
+
+// Test aid: plays a recording into the band as if it were the player (starting on a bar line, at a known tempo),
+// with the band following the chords live; prints the chord the band played on each beat
+static int runFollowTest(const juce::StringArray& args) {
+    const juce::File in = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--follow-test", ""));
+    const juce::File data = findDataDir(args);
+    const double bpm = argAfter(args, "--tempo", "100").getDoubleValue();
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(in));
+    if (r == nullptr) { std::cerr << "Can't read " << in.getFullPathName() << std::endl; return 1; }
+    const double rate = r->sampleRate;
+    const int n = (int) r->lengthInSamples;
+    juce::AudioBuffer<float> input(2, n);
+    r->read(&input, 0, n, 0, true, true);
+    GrooveLibrary lib;
+    juce::String err;
+    lib.load(data.getChildFile("grooves.json"), err);
+    auto kit = std::make_unique<DrumKit>();
+    kit->load(data.getChildFile("kit"), rate, err);
+    auto set = std::make_unique<InstrumentSet>();
+    set->load(data.getChildFile("instruments"), err);
+    DrumEngine engine;
+    engine.setLibrary(&lib);
+    engine.setKit(std::move(kit));
+    engine.setInstruments(std::move(set));
+    engine.prepare(rate);
+    engine.setStyle(juce::jmax(0, lib.indexOf(argAfter(args, "--style", "rock"))));
+    engine.setAutoFill(0);
+    for (auto p : { Part::bass, Part::piano }) engine.setPart(p, true);
+    engine.setProgression(DrumEngine::kFollow);
+    LiveListener live(engine);
+    const int keyIndex = argAfter(args, "--key", "-1").getIntValue();
+    if (keyIndex >= 0) { live.setChosenKey(Key::fromIndex(keyIndex)); engine.setKey(Key::fromIndex(keyIndex)); }
+    live.start(rate);
+    const double spb = rate * 60.0 / bpm;
+    engine.startAt((juce::int64) (4 * spb), bpm);   // the band comes in on the player's second bar
+    const int block = 512;
+    juce::AudioBuffer<float> out(2, n), tmp(2, block);
+    std::map<int, juce::String> played;
+    int lastBeat = -1;
+    for (int pos = 0; pos + block <= n; pos += block) {
+        const float* ins[2] = { input.getReadPointer(0, pos), input.getReadPointer(1, pos) };
+        engine.process(ins, 2, tmp.getArrayOfWritePointers(), 2, block);
+        for (int ch = 0; ch < 2; ++ch) out.copyFrom(ch, pos, tmp, ch, 0, block);
+        if ((pos / block) % 4 == 0) live.poll();
+        int bar = 0, bpb = 4;
+        juce::int64 barStart = 0;
+        double sp = 0;
+        if (engine.getTimeline(bar, barStart, sp, bpb)) {
+            const int beat = (int) ((pos + block - barStart) / sp);
+            const int key = bar * 4 + beat;
+            if (key != lastBeat) {
+                Chord c;
+                played[bar] << (engine.getCurrentChord(c) ? c.symbol() : juce::String("-")) << " ";
+                lastBeat = key;
+            }
+        }
+    }
+    for (const auto& [bar, text] : played) std::cout << "band bar " << bar << " (player's bar " << bar + 1 << "): " << text << std::endl;
+    std::cout << "listener: " << live.describe() << std::endl;
+    const auto outFile = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--out", "follow.wav"));
+    outFile.deleteFile();
+    juce::WavAudioFormat wav;
+    out.addFrom(0, 0, input, 0, 0, n, 0.7f);
+    out.addFrom(1, 0, input, 1, 0, n, 0.7f);
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(outFile), rate, 2, 24, {}, 0));
+    if (w != nullptr) w->writeFromAudioSampleBuffer(out, 0, n);
+    return 0;
+}
+
+// Test aid: a pretend DAW with "wait for me" on: the project plays from bar 1, the player (a recording) starts
+// part way through bar 2; prints when the band comes in and the chords it plays
+static int runWaitTest(const juce::StringArray& args) {
+    const juce::File in = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--wait-test", ""));
+    const juce::File data = findDataDir(args);
+    const double bpm = argAfter(args, "--tempo", "100").getDoubleValue();
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r(fm.createReaderFor(in));
+    if (r == nullptr) return 1;
+    const double rate = r->sampleRate;
+    const double spb = rate * 60.0 / bpm;
+    const int offset = (int) (spb * argAfter(args, "--start-beat", "4").getDoubleValue());   // when the player starts (beats from the project start)
+    const int n = (int) r->lengthInSamples + offset;
+    juce::AudioBuffer<float> input(2, n);
+    input.clear();
+    r->read(&input, offset, (int) r->lengthInSamples, 0, true, true);
+    GrooveLibrary lib;
+    juce::String err;
+    lib.load(data.getChildFile("grooves.json"), err);
+    auto kit = std::make_unique<DrumKit>();
+    kit->load(data.getChildFile("kit"), rate, err);
+    auto set = std::make_unique<InstrumentSet>();
+    set->load(data.getChildFile("instruments"), err);
+    DrumEngine engine;
+    engine.setLibrary(&lib);
+    engine.setKit(std::move(kit));
+    engine.setInstruments(std::move(set));
+    engine.prepare(rate);
+    engine.setStyle(juce::jmax(0, lib.indexOf("pop")));
+    engine.setAutoFill(0);
+    for (auto p : { Part::bass, Part::piano }) engine.setPart(p, true);
+    engine.setProgression(DrumEngine::kFollow);
+    engine.setWaitForPlayer(true);
+    LiveListener live(engine);
+    live.start(rate);
+    const int block = 512;
+    juce::AudioBuffer<float> tmp(2, block);
+    int lastBar = -1;
+    bool wasWaiting = true;
+    for (int pos = 0; pos + block <= n; pos += block) {
+        DrumEngine::HostPosition hp;
+        hp.playing = true; hp.bpm = bpm; hp.ppq = pos / spb;
+        hp.barStartPpq = std::floor(hp.ppq / 4.0 + 1e-9) * 4.0;
+        // the plugin's input and output share the buffer
+        tmp.copyFrom(0, 0, input, 0, pos, block);
+        tmp.copyFrom(1, 0, input, 1, pos, block);
+        engine.processHost(tmp.getArrayOfReadPointers(), 2, tmp.getArrayOfWritePointers(), 2, block, hp);
+        if ((pos / block) % 4 == 0) live.poll();
+        const int hostBar = (int) (hp.ppq / 4.0) + 1;
+        if (wasWaiting && !engine.isWaitingForPlayer())
+            std::cout << "band came in at project bar " << hostBar << " beat " << juce::String(std::fmod(hp.ppq, 4.0) + 1.0, 2) << std::endl;
+        wasWaiting = engine.isWaitingForPlayer();
+        Chord c;
+        if (hostBar != lastBar && engine.getState() == DrumEngine::State::playing) {
+            std::cout << "project bar " << hostBar << ": band " << (engine.getCurrentChord(c) ? c.symbol() : juce::String("silent")) << std::endl;
+            lastBar = hostBar;
+        }
+    }
+    std::cout << "listener: " << live.describe() << std::endl;
     return 0;
 }
 
@@ -165,6 +351,9 @@ public:
     void initialise(const juce::String& commandLine) override {
         const auto args = juce::StringArray::fromTokens(commandLine, true);
         if (args.contains("--render")) { setApplicationReturnValue(runRender(args)); quit(); return; }
+    if (args.contains("--wait-test")) { setApplicationReturnValue(runWaitTest(args)); quit(); return; }
+    if (args.contains("--follow-test")) { setApplicationReturnValue(runFollowTest(args)); quit(); return; }
+    if (args.contains("--chord-test")) { setApplicationReturnValue(runChordTest(args)); quit(); return; }
     if (args.contains("--host-test")) { setApplicationReturnValue(runHostTest(args)); quit(); return; }
     if (args.contains("--listen-test")) { setApplicationReturnValue(runListenTest(args)); quit(); return; }
 

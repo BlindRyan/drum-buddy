@@ -25,3 +25,12 @@ All of these are also plugin parameters, so OSARA's FX parameters list
 (P in the FX window) can change them, and they are saved with the project.
 
 The tempo comes from REAPER: change it in the project or with tempo markers.
+
+PLAYING WITH YOU
+The plugin hears the track it is on. Put 1 Man Band on the track your guitar (or bass, or keyboard) comes in
+on, and arm the track with monitoring on, so your playing goes through the plugin.
+Chords: Follow me - the band listens to your chords and plays them with you (a beat or two behind at first;
+once your progression has gone round twice, with you on the bar line).
+Wait for me to play - press play in REAPER and nothing sounds until you play; the plugin listens for a bar,
+then the drums and band come in on the next bar line of the project.
+Key: Listen for the key, or choose yours (it helps the plugin hear the right chords).

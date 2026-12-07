@@ -31,6 +31,8 @@ target_sources(DrumBuddy PRIVATE
     Source/Instrument.cpp
     Source/Harmony.cpp
     Source/Band.cpp
+    Source/ChordListener.cpp
+    Source/LiveListener.cpp
     Source/ScreenReaderAnnouncer.cpp
     Source/ScreenReaderWindows.cpp)
 
@@ -51,6 +53,7 @@ endif()
 
 target_link_libraries(DrumBuddy PRIVATE
     juce::juce_audio_utils
+    juce::juce_dsp
     juce::juce_audio_devices
     juce::juce_audio_formats
     juce::juce_gui_extra
@@ -83,6 +86,8 @@ target_sources(DrumBuddyPlugin PRIVATE
     Source/Instrument.cpp
     Source/Harmony.cpp
     Source/Band.cpp
+    Source/ChordListener.cpp
+    Source/LiveListener.cpp
     Source/ScreenReaderAnnouncer.cpp
     Source/ScreenReaderWindows.cpp)
 
@@ -97,6 +102,7 @@ target_compile_definitions(DrumBuddyPlugin PUBLIC
 
 target_link_libraries(DrumBuddyPlugin PRIVATE
     juce::juce_audio_utils
+    juce::juce_dsp
     juce::juce_audio_formats
     juce::juce_audio_processors
     juce::juce_gui_extra

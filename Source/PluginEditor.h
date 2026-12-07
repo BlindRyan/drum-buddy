@@ -32,6 +32,8 @@ private:
     juce::ComboBox mStyle, mFeel, mFills, mKey, mChords, mBassSound;
     juce::Slider mVolume, mBandVolume;
     std::array<juce::ToggleButton, kNumParts> mParts;
+    juce::ToggleButton mWaitForMe;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> mWaitAtt;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::vector<std::unique_ptr<ButtonAttachment>> mPartAtts;
     void togglePart(int i);

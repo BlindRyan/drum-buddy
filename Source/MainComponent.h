@@ -6,6 +6,7 @@
 
 #include "DrumEngine.h"
 #include "TempoListener.h"
+#include "LiveListener.h"
 
 namespace drumbuddy {
 
@@ -83,6 +84,9 @@ private:
     juce::ToggleButton mBass, mPiano, mHorns, mStrings, mWinds, mPercussion;
     bool anyBand() const;
     juce::Slider mBandVolume;
+    LiveListener mLive { mEngine };
+    void updateLiveListener(bool restart);
+    bool listeningForChords() const { return mProg.getSelectedItemIndex() == 1 || mKey.getSelectedItemIndex() == 0; }
     std::atomic<int> mBandState { 0 };   // 0 loading, 1 ready, 2 failed
     juce::String mBandError;
     juce::ThreadPool mPool { 1 };        // loads the band's sounds; declared last so it finishes first

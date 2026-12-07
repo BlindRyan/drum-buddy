@@ -14,6 +14,8 @@ juce::String MainComponent::keyHelp() {
            "L: listen to you play, then bring the drums in at your tempo.\n"
            "F: a fill at the end of this bar. E: end with a crash on the next bar.\n"
            "T: tap the tempo, four taps or more.\n"
+           "With Chords set to Follow me, the band listens to the chords you play and plays them with you; "
+           "with Key set to Listen for the key, it works out your key.\n"
            "Ctrl+Up and Ctrl+Down: tempo up or down by 1. Page Up and Page Down: by 10.\n"
            "Ctrl+1 to Ctrl+9: choose a style. S: say what is playing, with the chord.\n"
            "B, P, H, R, W and C: the bass, piano, horns, strings, winds and percussion on or off.";
@@ -107,20 +109,29 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mVolume.onValueChange = [this] { mEngine.setVolume(juce::Decibels::decibelsToGain((float) mVolume.getValue(), -40.0f)); };
 
     // The band: key, chords, and which instruments play
-    for (int i = 0; i < Key::count(); ++i) mKey.addItem(Key::fromIndex(i).name(), i + 1);
+    mKey.addItemList(DrumEngine::keyChoices(), 1);
     mKey.setTitle("Key");
-    mKey.setTooltip("The key the band plays in.");
+    mKey.setTooltip("The key the band plays in, or listen for the key you play in.");
     label(mKeyLabel, "Key", mKey);
     addAndMakeVisible(mKey);
-    mKey.onChange = [this] { mEngine.setKey(Key::fromIndex(juce::jmax(0, mKey.getSelectedItemIndex()))); saveSettings(); };
+    mKey.onChange = [this] {
+        const int i = mKey.getSelectedItemIndex();
+        if (i >= 1) mEngine.setKey(Key::fromIndex(i - 1));
+        mLive.setChosenKey(i >= 1 ? std::optional<Key>(Key::fromIndex(i - 1)) : std::nullopt);
+        updateLiveListener(false);
+        saveSettings();
+    };
 
-    mProg.addItem("The style's usual chords", 1);
-    for (size_t i = 0; i < progressions().size(); ++i) mProg.addItem(progressions()[i].name, (int) i + 2);
+    mProg.addItemList(DrumEngine::chordChoices(), 1);
     mProg.setTitle("Chords");
-    mProg.setTooltip("The chord progression the band plays, in the key.");
+    mProg.setTooltip("The chords the band plays: the style's usual ones, yours (Follow me), or a progression in the key.");
     label(mProgLabel, "Chords", mProg);
     addAndMakeVisible(mProg);
-    mProg.onChange = [this] { mEngine.setProgression(mProg.getSelectedItemIndex() - 1); saveSettings(); };
+    mProg.onChange = [this] {
+        mEngine.setProgression(DrumEngine::progressionFromChoice(mProg.getSelectedItemIndex()));
+        updateLiveListener(false);
+        saveSettings();
+    };
 
     auto part = [this](juce::ToggleButton& b, const juce::String& text, Part p) {
         b.setButtonText(text);
@@ -176,7 +187,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mCountIn.setToggleState(settings->getBoolValue("countIn", true), juce::sendNotificationSync);
     mMonitor.setToggleState(settings->getBoolValue("monitor", false), juce::sendNotificationSync);
     mVolume.setValue(settings->getDoubleValue("volumeDb", 0.0), juce::sendNotificationSync);
-    mKey.setSelectedItemIndex(juce::jlimit(0, 23, settings->getIntValue("key", 4)), juce::sendNotificationSync);
+    mKey.setSelectedItemIndex(juce::jlimit(0, 24, settings->getIntValue("key", 4) + 1), juce::sendNotificationSync);
     mProg.setSelectedItemIndex(juce::jlimit(0, mProg.getNumItems() - 1, settings->getIntValue("chords", 0)), juce::sendNotificationSync);
     mBass.setToggleState(settings->getBoolValue("bass", false), juce::sendNotificationSync);
     mPiano.setToggleState(settings->getBoolValue("piano", false), juce::sendNotificationSync);
@@ -188,6 +199,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mBandVolume.setValue(settings->getDoubleValue("bandVolumeDb", 0.0), juce::sendNotificationSync);
     refreshPresets();
     mReady = true;
+    updateLiveListener(false);
 
     setSize(580, 800);
     mDevices.addChangeListener(this);
@@ -343,6 +355,7 @@ void MainComponent::togglePlay() {
     if (mLoadError.isNotEmpty()) { say(mLoadError); return; }
     const auto st = mEngine.getState();
     if (st == DrumEngine::State::stopped) {
+        updateLiveListener(true);
         mEngine.start();
         say(mCountIn.getToggleState() ? "Counting in" : "Playing");
     } else {
@@ -363,6 +376,7 @@ void MainComponent::toggleListen() {
     mFrameBuf.resize(2048);
     while (mEngine.readFrames(mFrameBuf.data(), (int) mFrameBuf.size()) > 0) {}   // nothing old
     mListener.begin(mEngine.getSampleRate());
+    updateLiveListener(true);
     mEngine.setListening(true);
     mListening = true;
     mListenStartMs = juce::Time::currentTimeMillis();
@@ -478,7 +492,7 @@ void MainComponent::savePreset() {
         p->setAttribute("tempo", (int) mTempo.getValue());
         p->setAttribute("feel", mFeel.getSelectedItemIndex());
         p->setAttribute("fills", mFills.getSelectedItemIndex());
-        p->setAttribute("key", mKey.getSelectedItemIndex());
+        p->setAttribute("key", mKey.getSelectedItemIndex() - 1);
         p->setAttribute("chords", mProg.getSelectedItemIndex());
         p->setAttribute("bass", mBass.getToggleState());
         p->setAttribute("piano", mPiano.getToggleState());
@@ -505,7 +519,7 @@ void MainComponent::applyPreset(int index) {
     mFeel.setSelectedItemIndex(p->getIntAttribute("feel", 1), juce::sendNotificationSync);
     mFills.setSelectedItemIndex(p->getIntAttribute("fills", 2), juce::sendNotificationSync);
     if (p->hasAttribute("key")) {
-        mKey.setSelectedItemIndex(p->getIntAttribute("key", 4), juce::sendNotificationSync);
+        mKey.setSelectedItemIndex(p->getIntAttribute("key", 4) + 1, juce::sendNotificationSync);
         mProg.setSelectedItemIndex(p->getIntAttribute("chords", 0), juce::sendNotificationSync);
         mBass.setToggleState(p->getBoolAttribute("bass"), juce::sendNotificationSync);
         mPiano.setToggleState(p->getBoolAttribute("piano"), juce::sendNotificationSync);
@@ -605,13 +619,26 @@ juce::String MainComponent::statusText() const {
             juce::String t = "Playing " + style + ", " + tempo + ", bar " + juce::String(mEngine.getBar());
             Chord ch;
             if (anyBand() && mEngine.getCurrentChord(ch)) t << ", " << ch.name();
+            if (mLive.isRunning()) t << ". You: " << mLive.describe();
             return t;
         }
     }
     return {};
 }
 
+// The chord listener runs while the band follows the player's chords or listens for the key
+void MainComponent::updateLiveListener(bool restart) {
+    if (!mReady) return;
+    if (!listeningForChords()) { if (mLive.isRunning()) mLive.stop(); return; }
+    if (restart || !mLive.isRunning()) {
+        if (auto* dev = mDevices.getCurrentAudioDevice())
+            mLive.setLatency(dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples());
+        mLive.start(mEngine.getSampleRate());
+    }
+}
+
 void MainComponent::timerCallback() {
+    mLive.poll();
     if (mListening) {
         mFrameBuf.resize(2048);
         int n;
@@ -628,7 +655,9 @@ void MainComponent::timerCallback() {
             mEngine.startAt(downbeat - latency, bpm);
             mTempo.setValue(std::round(bpm), juce::dontSendNotification);
             stopListening({});
-            say("Heard " + juce::String((int) std::round(bpm)) + " beats per minute", false);
+            juce::String heard = "Heard " + juce::String((int) std::round(bpm)) + " beats per minute";
+            if (mLive.isRunning()) if (auto c = mLive.lastHeard()) heard << ", " << c->name();
+            say(heard, false);
         } else if (juce::Time::currentTimeMillis() - mListenStartMs > 60000) {
             stopListening("Stopped listening: no steady beat heard");
         }
@@ -656,7 +685,7 @@ void MainComponent::saveSettings() {
     s->setValue("countIn", mCountIn.getToggleState());
     s->setValue("monitor", mMonitor.getToggleState());
     s->setValue("volumeDb", mVolume.getValue());
-    s->setValue("key", mKey.getSelectedItemIndex());
+    s->setValue("key", mKey.getSelectedItemIndex() - 1);   // -1: listen for the key
     s->setValue("chords", mProg.getSelectedItemIndex());
     s->setValue("bass", mBass.getToggleState());
     s->setValue("piano", mPiano.getToggleState());

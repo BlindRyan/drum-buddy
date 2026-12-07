@@ -44,11 +44,12 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
     mVolume.setTextValueSuffix(" dB");
 
     // The band
-    juce::StringArray keys, chords { "The style's usual chords" };
-    for (int i = 0; i < Key::count(); ++i) keys.add(Key::fromIndex(i).name());
-    for (const auto& pr : progressions()) chords.add(pr.name);
-    combo(mKey, "Key", keys, mKeyLabel);
-    combo(mChords, "Chords", chords, mChordsLabel);
+    combo(mKey, "Key", DrumEngine::keyChoices(), mKeyLabel);
+    combo(mChords, "Chords", DrumEngine::chordChoices(), mChordsLabel);
+    mWaitForMe.setButtonText("Wait for me to play");
+    mWaitForMe.setTooltip("When the project plays, the band waits until you play, listens for a bar, then comes in on the next bar line.");
+    addAndMakeVisible(mWaitForMe);
+    mWaitAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(mProc.params(), "waitForMe", mWaitForMe);
     mKeyAtt = std::make_unique<ComboAttachment>(mProc.params(), "key", mKey);
     mChordsAtt = std::make_unique<ComboAttachment>(mProc.params(), "chords", mChords);
     static const char* const ids[] = { "bass", "piano", "horns", "strings", "winds", "percussion" };
@@ -81,7 +82,7 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
     mStatus.setWantsKeyboardFocus(true);   // screen readers can Tab to what is happening
     addAndMakeVisible(mStatus);
 
-    setSize(520, 600);
+    setSize(520, 640);
     timerCallback();
     startTimerHz(5);
 }
@@ -101,6 +102,7 @@ void DrumBuddyEditor::resized() {
     mVolume.setBounds(row());
     mKey.setBounds(row());
     mChords.setBounds(row());
+    { auto rr = r.removeFromTop(30); r.removeFromTop(6); mWaitForMe.setBounds(rr.withTrimmedLeft(140)); }
     for (int line = 0; line < 2; ++line) {
         auto rr = r.removeFromTop(30);
         r.removeFromTop(6);
@@ -155,7 +157,9 @@ void DrumBuddyEditor::showAbout() {
         "F: a fill at the end of this bar. E: end with a crash on the next bar; they start again the next time the project plays.\n"
         "S: say what is playing. Ctrl+1 to Ctrl+9: choose a style.\n"
         "B, P, H, R, W and C: the bass, piano, horns, strings, winds and percussion on or off. They play in the key "
-        "and chords you choose, lined up with the project's bars.\n"
+        "and chords you choose, lined up with the project's bars, or with Chords set to Follow me, the chords you play: "
+        "the plugin hears the track it is on (arm or monitor your instrument's input on that track).\n"
+        "Wait for me to play: when the project plays, nothing sounds until you play; after a bar everyone comes in.\n"
         "Style, feel, automatic fills and drum volume are saved with the project, and can be changed from the "
         "host's list of parameters too.\n\n"
         "Drum sounds: the DRSKit by the DrumGizmo team (CC BY 4.0). Grooves: the Groove MIDI Dataset by Google "

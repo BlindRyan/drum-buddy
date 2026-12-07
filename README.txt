@@ -32,9 +32,9 @@ Automatic fills  off, or every 4, 8 or 16 bars
 Count in before starting
 Hear my instrument through 1 Man Band   (leave off if your interface already lets you hear it)
 Drum volume
-Key              the key the band plays in (C major to B minor)
-Chords           the style's usual chords, or a progression: one-four-five, one-five-six-four (pop),
-                 twelve bar blues, jazz two-five-one, and more
+Key              Listen for the key, or the key the band plays in (C major to B minor)
+Chords           the style's usual chords; Follow me (the band listens to your chords and plays them with
+                 you); or a progression: one-four-five, one-five-six-four, twelve bar blues, and more
 Bass, Piano, Horns, Strings, Winds, Percussion   checkboxes: who plays with you
 Bass sound       the style's choice, fingered, picked, or upright (double bass)
 Band volume
@@ -46,7 +46,14 @@ THE BAND
 The band follows the drummer: the bass plays with the kick drum (and walks in swing), the piano comps in the
 style, the horns hit with the accents, the strings and winds hold the chords, and the percussion adds
 tambourine, shaker, congas or clave to suit the style. Simple, normal and busy (Feel) change how much they play.
-For now the band plays the chords you choose; listening for your chords is coming next.
+
+PLAYING WITH YOU (Chords: Follow me)
+Choose your instrument's input in Audio settings, set Chords to Follow me, tick the instruments you want, and
+press L. Start playing on the one of a bar: after about a bar 1 Man Band has your tempo and chords, and the
+drums and band come in on the next bar line. The band follows your chord changes (at first a beat or two
+behind you); once your progression has gone round twice it has learned it, and from then on changes with you
+on the bar line. Choosing your key helps it hear the right chords; or set Key to Listen for the key.
+S says the chord the band is playing and what it hears from you.
 
 LISTENING
 Press L and start playing, starting on the one of a bar. After about four seconds 1 Man Band knows your tempo
