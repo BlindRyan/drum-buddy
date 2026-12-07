@@ -52,6 +52,15 @@ public:
     int readFrames(Frame* dest, int max);
     void setListening(bool b) { mListening.store(b); }
 
+    // In a DAW: plays while the host plays, locked to its bars and tempo
+    struct HostPosition {
+        bool playing = false;
+        double bpm = 120.0;
+        double ppq = 0.0;            // quarter notes from the project start
+        double barStartPpq = -1.0;   // where this bar started, if the host says
+    };
+    void processHost(float* const* out, int numOut, int numSamples, const HostPosition& pos);
+
     // Renders bars offline into a buffer (tests, --render)
     void renderOffline(juce::AudioBuffer<float>& out);
 
@@ -66,6 +75,8 @@ private:
     void pickGroove(const Style& s);
     const Groove* pickFill(const Style& s);
     void advanceBar();
+    void runBars(int pos, int numSamples);
+    double beatsPerBar() const;
     void playHits(const BarRef& b, double from, double to, double shift, int sampleStart, double spb);
     const Style* currentStyle() const;
     void analyseInput(const float* const* in, int numIn, int numSamples);
@@ -94,6 +105,8 @@ private:
     BarRef mCur, mNext;
     double mBeat = 0.0;
     bool mCrashNext = false, mEnding = false;
+    bool mHostPlaying = false;
+    double mHostBarStart = 0.0;
 
     // Input analysis (audio thread -> listener)
     int mHop = 441, mHopPos = 0;

@@ -52,7 +52,7 @@ jobs:
         run: cmake -B build -G "Visual Studio 17 2022" -A x64 "-DASIO_SDK_DIR=${{ env.ASIO_DIR }}"
 
       - name: Build
-        run: cmake --build build --config Release --target DrumBuddy --parallel
+        run: cmake --build build --config Release --target DrumBuddy DrumBuddyPlugin_VST3 --parallel
 
       - name: Package
         shell: pwsh
@@ -64,7 +64,17 @@ jobs:
           Copy-Item data/grooves.json "$out/DrumBuddyData/"
           Copy-Item README.txt, CREDITS.txt, LICENSE $out
           Compress-Archive -Path $out -DestinationPath Drum-Buddy-Windows.zip
-          Get-Item Drum-Buddy-Windows.zip
+          # The VST3, with the drum sounds and grooves inside it (Drum Buddy.vst3\Contents\Resources\DrumBuddyData)
+          $vst = "Drum Buddy VST3"
+          New-Item -ItemType Directory $vst | Out-Null
+          Copy-Item -Recurse "build/DrumBuddyPlugin_artefacts/Release/VST3/Drum Buddy.vst3" $vst
+          $res = "$vst/Drum Buddy.vst3/Contents/Resources/DrumBuddyData"
+          New-Item -ItemType Directory -Force $res | Out-Null
+          Copy-Item -Recurse kit "$res/kit"
+          Copy-Item data/grooves.json $res
+          Copy-Item README-VST3.txt, CREDITS.txt, LICENSE $vst
+          Compress-Archive -Path $vst -DestinationPath Drum-Buddy-VST3-Windows.zip
+          Get-ChildItem *.zip
 
       # Checks the drummer plays (renders a few bars) and lists what a screen reader is told at every Tab stop
       - name: Check
@@ -83,7 +93,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Drum-Buddy-Windows
-          path: Drum-Buddy-Windows.zip
+          path: "*.zip"
 
       - name: Publish the release
         if: github.ref == 'refs/heads/main'
@@ -92,4 +102,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $stamp = "${{ steps.stamp.outputs.stamp }}"
-          gh release create $stamp Drum-Buddy-Windows.zip --target "${{ github.sha }}" --title "Drum Buddy (build $stamp)" --notes "Drum Buddy for Windows. Unzip it, open the Drum Buddy folder and run Drum Buddy.exe. README.txt has the keys."
+          gh release create $stamp Drum-Buddy-Windows.zip Drum-Buddy-VST3-Windows.zip --target "${{ github.sha }}" --title "Drum Buddy (build $stamp)" --notes "Drum Buddy for Windows. Unzip it, open the Drum Buddy folder and run Drum Buddy.exe. README.txt has the keys. The VST3 is in Drum-Buddy-VST3-Windows.zip; README-VST3.txt says how to add it to REAPER."

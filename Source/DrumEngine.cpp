@@ -221,8 +221,21 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
         mNext.endHit = true;   // the rest of this bar, then the last hit on the one
     }
 
+    runBars(pos, numSamples);
+
+    mVoices.render(outBuf, 0, numSamples);
+    limit(outBuf, numSamples);
+    mClock.store(clock + numSamples);
+}
+
+double DrumEngine::beatsPerBar() const {
     const Style* s = currentStyle();
-    const double bpb = s != nullptr ? (double) s->beatsPerBar : 4.0;
+    return s != nullptr ? (double) s->beatsPerBar : 4.0;
+}
+
+// Plays from sample pos to the end of the block, a bar at a time
+void DrumEngine::runBars(int pos, int numSamples) {
+    const double bpb = beatsPerBar();
     while (pos < numSamples && (mState.load() == (int) State::playing || mState.load() == (int) State::countIn)) {
         const double spb = mSampleRate * 60.0 / mTempo.load();
         // A fill asked for during this bar replaces the next bar, if there is still time before it
@@ -240,13 +253,63 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
         pos += chunk;
         if (chunk == toBarEnd) {
             advanceBar();
+            mHostBarStart += bpb;
             if (mState.load() == (int) State::stopped) break;
         }
+    }
+}
+
+// ─── In a DAW (the plugin) ─────────────────────────────────────────────────
+// The drums play while the host plays, locked to its bars: they start with the transport (a crash if that is
+// on a bar line), follow its tempo, and find their place again after a loop or a jump.
+void DrumEngine::processHost(float* const* out, int numOut, int numSamples, const HostPosition& hp) {
+    juce::AudioBuffer<float> outBuf(const_cast<float**>(out), numOut, numSamples);
+    outBuf.clear();
+    const juce::SpinLock::ScopedTryLockType lock(mKitLock);
+    if (!lock.isLocked()) return;
+
+    if (!hp.playing) {
+        if (mHostPlaying) {
+            mHostPlaying = false;
+            mState.store((int) State::stopped);
+            mVoices.allNotesOff(false);
+        }
+    } else {
+        setTempo(hp.bpm);
+        const double bpb = beatsPerBar();
+        const double barStart = hp.barStartPpq >= 0.0 && hp.ppq >= hp.barStartPpq && hp.ppq - hp.barStartPpq < bpb + 0.01
+                                    ? hp.barStartPpq
+                                    : std::floor(hp.ppq / bpb + 1e-9) * bpb;
+        const double hostBeat = juce::jlimit(0.0, bpb - 1e-6, hp.ppq - barStart);
+        if (!mHostPlaying) {
+            mHostPlaying = true;
+            beginPlaying(false);
+            mBeat = hostBeat;
+            mHostBarStart = barStart;
+        } else if (mState.load() == (int) State::playing) {
+            const bool slightlyAhead = std::abs(barStart + bpb - mHostBarStart) < 1e-3 && mBeat < 0.05 && hostBeat > bpb - 0.05;
+            if (slightlyAhead) {
+                // this block finishes the host's bar that we have just ended: nothing to do
+            } else if (std::abs(barStart - mHostBarStart) > 1e-3) {   // a new bar we had not reached, a loop or a jump
+                const bool justNext = std::abs(barStart - (mHostBarStart + bpb)) < 1e-3 && mBeat > bpb - 0.05;
+                if (!justNext) mVoices.allNotesOff(false);
+                advanceBar();
+                mHostBarStart = barStart;
+                mBeat = hostBeat;
+            } else if (std::abs(hostBeat - mBeat) > 0.02) {
+                mBeat = hostBeat;   // drifted or moved within the bar
+            }
+        }
+        if (mEndRequest.exchange(false) && mState.load() == (int) State::playing) {
+            mNext = BarRef();
+            mNext.endHit = true;
+        }
+        runBars(0, numSamples);
     }
 
     mVoices.render(outBuf, 0, numSamples);
     limit(outBuf, numSamples);
-    mClock.store(clock + numSamples);
+    mClock.store(mClock.load() + numSamples);
 }
 
 // Keeps loud moments (a crash on a kick and snare) from clipping: the level is turned down at once when a peak

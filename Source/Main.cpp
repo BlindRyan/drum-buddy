@@ -67,6 +67,58 @@ static int runRender(const juce::StringArray& args) {
     return 0;
 }
 
+// Pretends to be a DAW: plays from the middle of bar 1, loops bars 2-3 once, stops, then plays from the start.
+// Prints where the drummer's bars begin, to check they stay on the host's bar lines.
+static int runHostTest(const juce::StringArray& args) {
+    const juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--host-test", "host.wav"));
+    const juce::File data = findDataDir(args);
+    const double rate = 48000.0, bpm = argAfter(args, "--tempo", "120").getDoubleValue();
+    const int block = argAfter(args, "--block", "512").getIntValue();
+    GrooveLibrary lib;
+    juce::String err;
+    if (!lib.load(data.getChildFile("grooves.json"), err)) { std::cerr << err << std::endl; return 1; }
+    auto kit = std::make_unique<DrumKit>();
+    if (!kit->load(data.getChildFile("kit"), rate, err)) { std::cerr << err << std::endl; return 1; }
+    DrumEngine engine;
+    engine.setLibrary(&lib);
+    engine.setKit(std::move(kit));
+    engine.prepare(rate);
+    engine.setStyle(juce::jmax(0, lib.indexOf("rock")));
+    engine.setAutoFill(4);
+    const double ppqPerSample = bpm / 60.0 / rate;
+    juce::AudioBuffer<float> all(2, (int) (rate * 40)), tmp(2, block);
+    int written = 0, lastBar = -1, lastState = -1;
+    auto run = [&](double fromPpq, double toPpq, bool playing) {
+        double ppq = fromPpq;
+        const int blocks = playing ? (int) std::ceil((toPpq - fromPpq) / ppqPerSample / block) : (int) (rate * 0.5 / block);
+        for (int b = 0; b < blocks && written + block <= all.getNumSamples(); ++b) {
+            DrumEngine::HostPosition hp;
+            hp.playing = playing; hp.bpm = bpm; hp.ppq = ppq;
+            hp.barStartPpq = std::floor(ppq / 4.0 + 1e-9) * 4.0;
+            engine.processHost(tmp.getArrayOfWritePointers(), 2, block, hp);
+            for (int ch = 0; ch < 2; ++ch) all.copyFrom(ch, written, tmp, ch, 0, block);
+            if (engine.getBar() != lastBar || (int) engine.getState() != lastState)
+                std::cout << "host ppq " << juce::String(ppq, 3) << ": drummer bar " << engine.getBar() << ", state " << (int) engine.getState() << std::endl;
+            lastBar = engine.getBar(); lastState = (int) engine.getState();
+            written += block;
+            if (playing) ppq += block * ppqPerSample;
+        }
+        return ppq;
+    };
+    run(1.5, 12.0, true);    // from beat 2.5 of bar 1 to the end of bar 3
+    run(4.0, 12.0, true);    // loop back to bar 2
+    run(0, 0, false);        // stop
+    run(0.0, 16.0, true);    // play from the start
+    engine.requestEnding();
+    run(16.0, 24.0, true);
+    out.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(out), rate, 2, 24, {}, 0));
+    if (w != nullptr) w->writeFromAudioSampleBuffer(all, 0, written);
+    std::cout << "peak " << juce::Decibels::gainToDecibels(all.getMagnitude(0, written)) << " dB" << std::endl;
+    return 0;
+}
+
 static int runListenTest(const juce::StringArray& args) {
     const juce::File in = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--listen-test", ""));
     juce::AudioFormatManager fm;
@@ -95,7 +147,8 @@ public:
     void initialise(const juce::String& commandLine) override {
         const auto args = juce::StringArray::fromTokens(commandLine, true);
         if (args.contains("--render")) { setApplicationReturnValue(runRender(args)); quit(); return; }
-        if (args.contains("--listen-test")) { setApplicationReturnValue(runListenTest(args)); quit(); return; }
+    if (args.contains("--host-test")) { setApplicationReturnValue(runHostTest(args)); quit(); return; }
+    if (args.contains("--listen-test")) { setApplicationReturnValue(runListenTest(args)); quit(); return; }
 
         juce::PropertiesFile::Options o;
         o.applicationName = "Drum Buddy";
