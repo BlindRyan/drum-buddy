@@ -103,6 +103,11 @@ def main():
         "styles": {},
     }
     report = []
+    # Every style name in the dataset, with how many beat and fill recordings it has (4/4 and other meters)
+    counts = defaultdict(lambda: [0, 0])
+    for r in rows:
+        counts[(r["style"], r["time_signature"])][0 if r["beat_type"] == "beat" else 1] += 1
+    report.append("All styles (beats, fills): " + ", ".join(f"{k[0]} {k[1]} {v[0]}/{v[1]}" for k, v in sorted(counts.items())))
     for key, st in STYLES.items():
         grooves, fills = [], []
         for r in rows:
