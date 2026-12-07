@@ -101,7 +101,7 @@ def parse_sfz(path):
         hi = int(r.get("hikey", key if key is not None else 127))
         root = int(r.get("pitch_keycenter", key if key is not None else lo))
         out.append({
-            "file": os.path.normpath(os.path.join(base, sample)),
+            "file": os.path.normpath(os.path.join(base, sample)).replace("\\", "/"),
             "lo": lo, "hi": hi, "root": root,
             "lovel": int(r.get("lovel", 1)), "hivel": int(r.get("hivel", 127)),
         })
