@@ -1,0 +1,31 @@
+# Downloads the Groove MIDI Dataset (Google, CC BY 4.0) and turns it into data/grooves.json, which is saved
+# back into the project. Runs when tools/make_grooves.py changes, or by hand.
+name: Make grooves
+on:
+  workflow_dispatch:
+  push:
+    paths: [ "tools/make_grooves.py", ".github/workflows/grooves.yml" ]
+permissions:
+  contents: write
+jobs:
+  grooves:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install mido
+      - name: Download the Groove MIDI Dataset (MIDI only, 3 MB)
+        run: |
+          curl -L -o groove.zip https://storage.googleapis.com/magentadata/datasets/groove/groove-v1.0.0-midionly.zip
+          unzip -q groove.zip -d gmd
+          ls gmd
+      - name: Make grooves.json
+        run: |
+          mkdir -p data
+          python3 tools/make_grooves.py gmd/groove data/grooves.json data/grooves-report.txt
+      - name: Save it in the project
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add data/grooves.json data/grooves-report.txt
+          git commit -m "Grooves from the Groove MIDI Dataset (made by the Make grooves workflow)" || echo "No change"
+          git push
