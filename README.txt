@@ -36,6 +36,7 @@ Key              the key the band plays in (C major to B minor)
 Chords           the style's usual chords, or a progression: one-four-five, one-five-six-four (pop),
                  twelve bar blues, jazz two-five-one, and more
 Bass, Piano, Horns, Strings, Winds, Percussion   checkboxes: who plays with you
+Bass sound       the style's choice, fingered, picked, or upright (double bass)
 Band volume
 Presets          your saved styles, tempos, keys and band; "Save as preset..." and "Delete preset"
 Audio settings, About and keys

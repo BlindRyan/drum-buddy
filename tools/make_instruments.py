@@ -4,8 +4,10 @@
 
     make_instruments.py <sources folder> <out folder>
 
-<sources folder> holds clones of:
-    karoryfer.growlybass   (Karoryfer Lecolds, CC0)          https://github.com/sfzinstruments/karoryfer.growlybass
+<sources folder> holds:
+    karoryfer.black-and-blue-basses (Karoryfer Lecolds, CC0), unzipped from its release:
+        https://github.com/sfzinstruments/karoryfer.black-and-blue-basses/releases/download/v1.002/Black_And_Blue_Basses_1002.zip
+    karoryfer.meatbass     (Karoryfer Lecolds, CC0, plucked)  https://github.com/sfzinstruments/karoryfer.meatbass
     SalamanderGrandPiano   (Alexander Holm, CC BY 3.0)        https://github.com/sfzinstruments/SalamanderGrandPiano
     VSCO-2-CE              (Versilian Studios, CC0)           https://github.com/sgossner/VSCO-2-CE
     karoryfer.weresax      (Karoryfer Lecolds, CC0)           https://github.com/sfzinstruments/karoryfer.weresax
@@ -39,7 +41,7 @@ def note_number(name):
 
 
 # ─── SFZ ─────────────────────────────────────────────────────────────────────
-def parse_sfz(path):
+def parse_sfz(path, base=None):
     """Regions of an SFZ file with their inherited opcodes (global, master, group, region; #define; default_path)."""
     text = open(path, encoding="utf-8", errors="replace").read()
     text = re.sub(r"//.*", "", text)
@@ -90,7 +92,7 @@ def parse_sfz(path):
             merged.update(regions[-1])
             regions[-1] = merged
             regions[-1]["_default_path"] = levels["control"].get("default_path", "")
-    base = os.path.dirname(path)
+    base = base or os.path.dirname(path)
     out = []
     for r in regions:
         if "sample" not in r or r.get("trigger", "attack") != "attack":
@@ -342,10 +344,24 @@ def main():
     src, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
 
-    # Bass: a Squier Jazz Bass, direct, sustained notes
-    bass = [r for r in parse_sfz(os.path.join(src, "karoryfer.growlybass", "growlybass_clean.sfz")) if "/sustain/" in r["file"]]
-    build("bass", "Growlybass by Karoryfer Lecolds (CC0)", bass, os.path.join(out, "bass"),
-          layers=3, takes=2, max_seconds=4.0, mono=True, release=0.08)
+    # Basses (Karoryfer Lecolds, CC0): a 5-string hollowbody played with the fingers, a 5-string solidbody played
+    # with a pick, and a 1958 double bass plucked. Every note sampled; the loudness layers are weighted so that
+    # ordinary playing uses the middle (warmer) ones and accents the loudest.
+    bb = os.path.join(src, "karoryfer.black-and-blue-basses", "Programs", "maps")
+    fingered = []
+    for dyn, lo, hi in (("p", 1, 50), ("mp", 51, 80), ("mf", 81, 104), ("f", 105, 127)):
+        fingered += [dict(r, lovel=lo, hivel=hi) for r in parse_sfz(os.path.join(bb, f"darkblack_reg_{dyn}_map.sfz"), os.path.dirname(bb))]
+    build("bass", "Black And Blue Basses (fingered) by Karoryfer Lecolds (CC0)", fingered, os.path.join(out, "bass"),
+          layers=4, takes=2, max_seconds=3.0, mono=True, release=0.06, keyrange=(26, 52))
+    picked = []
+    for dyn, lo, hi in (("f", 1, 100), ("ff", 101, 127)):
+        picked += [dict(r, lovel=lo, hivel=hi) for r in parse_sfz(os.path.join(bb, f"babyblue_reg_{dyn}_map.sfz"), os.path.dirname(bb))]
+    build("bass_picked", "Black And Blue Basses (picked) by Karoryfer Lecolds (CC0)", picked, os.path.join(out, "bass_picked"),
+          layers=2, takes=2, max_seconds=3.0, mono=True, release=0.06, keyrange=(26, 52))
+    upright = regions_from_names(os.path.join(src, "karoryfer.meatbass", "Samples", "pizz"),
+                                 r"(?P<note>[a-gA-G][#b]?\d)_vl(?P<v>\d)_rr\d+\.wav")
+    build("bass_upright", "Meatbass (a 1958 double bass, plucked) by Karoryfer Lecolds (CC0)", upright,
+          os.path.join(out, "bass_upright"), layers=4, takes=2, max_seconds=3.0, mono=True, release=0.08)
 
     # Piano: Salamander Grand Piano (a Yamaha C5)
     piano = regions_from_names(os.path.join(src, "SalamanderGrandPiano", "Samples"), r"(?P<note>[A-G]#?\d)v(?P<v>\d+)\.flac")

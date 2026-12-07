@@ -15,7 +15,7 @@ To record the drums as audio, render the track or record its output on another t
 
 THE PLUGIN WINDOW (Tab moves through it)
 Style, Feel (simple, normal, busy), Automatic fills (off, every 4, 8 or 16 bars), Drum volume,
-Key, Chords, Bass, Piano, Horns, Strings, Winds, Percussion (checkboxes), Band volume,
+Key, Chords, Bass, Piano, Horns, Strings, Winds, Percussion (checkboxes), Bass sound, Band volume,
 Fill (F), End (E), About and keys, and what is playing.
 These keys work when the plugin window has focus: F a fill, E end with a crash, S say what is playing,
 Ctrl+1 to 9 choose a style, B P H R W C turn the bass, piano, horns, strings, winds, percussion on or off.

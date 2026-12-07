@@ -48,7 +48,7 @@ void Band::planBar(const Context& c, BandBar& out) {
 void Band::bass(const Context& c, BandBar& out) {
     const double bpb = c.beatsPerBar;
     auto add = [&](double beat, int note, int v, double len) {
-        out.add({ beat + jitter(c, 4.0), Inst::bass, note, vel(v), len, 0.0f });
+        out.add({ beat + jitter(c, 4.0), c.bassInst, note, vel(v), len, 0.0f });
         mPrevBass = note;
     };
     auto root = [&](const Chord& ch, int target) { return nearest(ch.root, target, 28, 45); };

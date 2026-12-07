@@ -5,7 +5,7 @@
 namespace drumbuddy {
 
 static const char* const kFolders[kNumInsts] = {
-    "bass", "piano", "trumpet", "trumpet_stab", "trombone", "trombone_stab", "sax",
+    "bass", "bass_picked", "bass_upright", "piano", "trumpet", "trumpet_stab", "trombone", "trombone_stab", "sax",
     "violins", "violas", "cellos", "violins_pizz", "cellos_pizz",
     "flute", "flute_stac", "clarinet", "clarinet_stac", "percussion",
 };

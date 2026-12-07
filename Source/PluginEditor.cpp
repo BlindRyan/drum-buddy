@@ -58,6 +58,8 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
         addAndMakeVisible(mParts[(size_t) i]);
         mPartAtts.push_back(std::make_unique<ButtonAttachment>(mProc.params(), ids[i], mParts[(size_t) i]));
     }
+    combo(mBassSound, "Bass sound", DrumEngine::bassSoundNames(), mBassSoundLabel);
+    mBassSoundAtt = std::make_unique<ComboAttachment>(mProc.params(), "bassSound", mBassSound);
     mBandVolume.setSliderStyle(juce::Slider::LinearHorizontal);
     mBandVolume.setTextBoxStyle(juce::Slider::TextBoxRight, true, 80, 26);
     mBandVolume.setWantsKeyboardFocus(true);
@@ -79,7 +81,7 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
     mStatus.setWantsKeyboardFocus(true);   // screen readers can Tab to what is happening
     addAndMakeVisible(mStatus);
 
-    setSize(520, 560);
+    setSize(520, 600);
     timerCallback();
     startTimerHz(5);
 }
@@ -105,6 +107,7 @@ void DrumBuddyEditor::resized() {
         const int w = rr.getWidth() / 3;
         for (int k = 0; k < 3; ++k) mParts[(size_t) (line * 3 + k)].setBounds(k < 2 ? rr.removeFromLeft(w) : rr);
     }
+    mBassSound.setBounds(row());
     mBandVolume.setBounds(row());
     auto buttons = r.removeFromTop(32);
     r.removeFromTop(10);
@@ -156,7 +159,7 @@ void DrumBuddyEditor::showAbout() {
         "Style, feel, automatic fills and drum volume are saved with the project, and can be changed from the "
         "host's list of parameters too.\n\n"
         "Drum sounds: the DRSKit by the DrumGizmo team (CC BY 4.0). Grooves: the Groove MIDI Dataset by Google "
-        "(CC BY 4.0). Bass and alto sax: Karoryfer Lecolds (CC0). Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). "
+        "(CC BY 4.0). Basses (Black And Blue Basses, Meatbass) and alto sax: Karoryfer Lecolds (CC0). Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). "
         "Brass, strings, winds and percussion: Versilian Studios VSCO 2 CE (CC0). Free software under the GNU GPL 3.");
 }
 

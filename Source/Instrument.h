@@ -10,7 +10,7 @@
 namespace drumbuddy {
 
 enum class Inst : int {
-    bass, piano, trumpet, trumpetStab, trombone, tromboneStab, sax,
+    bass, bassPicked, bassUpright, piano, trumpet, trumpetStab, trombone, tromboneStab, sax,
     violins, violas, cellos, violinsPizz, cellosPizz,
     flute, fluteStac, clarinet, clarinetStac,
     percussion,

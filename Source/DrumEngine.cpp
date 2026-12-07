@@ -10,7 +10,9 @@ DrumEngine::DrumEngine() {
     mRandom.setSeedRandomly();
     updateHarmony();
     // The band's balance against the drums (measured: bass a few dB under the drums, piano and horns lower)
-    mBandVoices.setGain(Inst::bass, 1.2f);
+    mBandVoices.setGain(Inst::bass, 0.8f);          // each bass about 4 dB under the drums
+    mBandVoices.setGain(Inst::bassPicked, 0.54f);
+    mBandVoices.setGain(Inst::bassUpright, 0.62f);
     mBandVoices.setGain(Inst::piano, 0.3f);
     for (auto i : { Inst::trumpet, Inst::trumpetStab, Inst::trombone, Inst::tromboneStab, Inst::sax }) mBandVoices.setGain(i, 0.32f);
     for (auto i : { Inst::violins, Inst::violas, Inst::cellos, Inst::violinsPizz, Inst::cellosPizz }) mBandVoices.setGain(i, 0.38f);
@@ -97,6 +99,16 @@ void DrumEngine::planBand(BarRef& b) {
     c.phraseLength = mProgLen;
     c.barInPhrase = (((b.barNumber - 1 + mProgOffset) % mProgLen) + mProgLen) % mProgLen;
     for (int p = 0; p < kNumParts; ++p) c.parts[(size_t) p] = mParts[(size_t) p].load();
+    switch (mBassSound.load()) {
+        case 1: c.bassInst = Inst::bass; break;
+        case 2: c.bassInst = Inst::bassPicked; break;
+        case 3: c.bassInst = Inst::bassUpright; break;
+        default: {   // the style's choice: upright for swing and New Orleans, picked for rock and punk
+            const juce::String k = s != nullptr ? s->key : juce::String("rock");
+            c.bassInst = (k == "swing" || k == "neworleans") ? Inst::bassUpright
+                       : (k == "rock" || k == "punk") ? Inst::bassPicked : Inst::bass;
+        }
+    }
     mBand.planBar(c, b.band);
 }
 

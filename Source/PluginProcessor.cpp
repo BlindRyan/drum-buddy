@@ -7,7 +7,7 @@ namespace drumbuddy {
 
 static const int kFillBars[] = { 0, 4, 8, 16 };
 static const char* const kParamIds[] = { "style", "feel", "fills", "volume", "key", "chords",
-                                          "bass", "piano", "horns", "strings", "winds", "percussion", "bandVolume" };
+                                          "bass", "piano", "horns", "strings", "winds", "percussion", "bassSound", "bandVolume" };
 static const char* const kPartIds[] = { "bass", "piano", "horns", "strings", "winds", "percussion" };
 static const char* const kPartNames[] = { "Bass", "Piano", "Horns", "Strings", "Winds", "Percussion" };
 
@@ -66,6 +66,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DrumBuddyProcessor::makeLayo
     layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "chords", 1 }, "Chords", chords, 0));
     for (int i = 0; i < kNumParts; ++i)
         layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { kPartIds[i], 1 }, kPartNames[i], false));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "bassSound", 1 }, "Bass sound", DrumEngine::bassSoundNames(), 0));
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID { "bandVolume", 1 }, "Band volume", juce::NormalisableRange<float>(-40.0f, 6.0f, 0.5f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel("dB")));
@@ -86,6 +87,7 @@ void DrumBuddyProcessor::applyParams() {
     if (prog != mEngine.getProgression()) mEngine.setProgression(prog);
     for (int i = 0; i < kNumParts; ++i) mEngine.setPart((Part) i, get(kPartIds[i]) > 0.5f);
     mEngine.setBandVolume(juce::Decibels::decibelsToGain(get("bandVolume"), -40.0f));
+    mEngine.setBassSound((int) std::lround(get("bassSound")));
 }
 
 bool DrumBuddyProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {

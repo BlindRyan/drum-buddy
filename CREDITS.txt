@@ -10,8 +10,10 @@ Jesse Engel, Douglas Eck, David Bamman: "Learning to Groove with Inverse Sequenc
 Creative Commons Attribution 4.0 (CC BY 4.0). https://magenta.tensorflow.org/datasets/groove
 
 The band:
-Bass: Growlybass by Karoryfer Lecolds (CC0). Alto sax: Weresax by Karoryfer Lecolds (CC0).
-https://github.com/sfzinstruments/karoryfer.growlybass  https://github.com/sfzinstruments/karoryfer.weresax
+Basses: Black And Blue Basses (fingered and picked 5-string basses) and Meatbass (a 1958 double bass) by
+Karoryfer Lecolds (CC0). Alto sax: Weresax by Karoryfer Lecolds (CC0).
+https://github.com/sfzinstruments/karoryfer.black-and-blue-basses  https://github.com/sfzinstruments/karoryfer.meatbass
+https://github.com/sfzinstruments/karoryfer.weresax
 Piano: Salamander Grand Piano by Alexander Holm (Creative Commons Attribution 3.0, CC BY 3.0).
 https://github.com/sfzinstruments/SalamanderGrandPiano
 Trumpet, trombone, strings, flute, clarinet and percussion: Versilian Studios Chamber Orchestra 2 Community

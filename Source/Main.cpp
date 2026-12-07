@@ -61,6 +61,7 @@ static int runRender(const juce::StringArray& args) {
         engine.setPart(Part::percussion, band.contains("percussion"));
         engine.setKey(Key::fromIndex(argAfter(args, "--key", "4").getIntValue()));
         engine.setProgression(argAfter(args, "--prog", "-1").getIntValue());
+        engine.setBassSound(argAfter(args, "--basssound", "0").getIntValue());
     }
     if (args.contains("--nodrums")) engine.setVolume(0.0f);
     const int bars = argAfter(args, "--bars", "8").getIntValue();

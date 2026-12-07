@@ -54,7 +54,10 @@ jobs:
         run: |
           pip install soundfile numpy
           mkdir -p src && cd src
-          git clone -q --depth 1 https://github.com/sfzinstruments/karoryfer.growlybass
+          curl -sSL -o bb.zip https://github.com/sfzinstruments/karoryfer.black-and-blue-basses/releases/download/v1.002/Black_And_Blue_Basses_1002.zip
+          mkdir karoryfer.black-and-blue-basses && unzip -q bb.zip -d karoryfer.black-and-blue-basses && rm bb.zip
+          git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/sfzinstruments/karoryfer.meatbass
+          (cd karoryfer.meatbass && MSYS_NO_PATHCONV=1 git sparse-checkout set --no-cone "/Samples/pizz/" "/LICENSE" && git checkout -q)
           git clone -q --depth 1 https://github.com/sfzinstruments/karoryfer.weresax
           git clone -q --depth 1 https://github.com/sfzinstruments/SalamanderGrandPiano
           # VSCO is large: only the folders the band uses

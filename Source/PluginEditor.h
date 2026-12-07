@@ -28,15 +28,15 @@ private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
     juce::Label mTitle, mStatus;
-    juce::Label mStyleLabel, mFeelLabel, mFillsLabel, mVolumeLabel, mKeyLabel, mChordsLabel, mBandVolumeLabel;
-    juce::ComboBox mStyle, mFeel, mFills, mKey, mChords;
+    juce::Label mStyleLabel, mFeelLabel, mFillsLabel, mVolumeLabel, mKeyLabel, mChordsLabel, mBandVolumeLabel, mBassSoundLabel;
+    juce::ComboBox mStyle, mFeel, mFills, mKey, mChords, mBassSound;
     juce::Slider mVolume, mBandVolume;
     std::array<juce::ToggleButton, kNumParts> mParts;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::vector<std::unique_ptr<ButtonAttachment>> mPartAtts;
     void togglePart(int i);
     juce::TextButton mFill, mEnd, mAbout;
-    std::unique_ptr<ComboAttachment> mStyleAtt, mFeelAtt, mFillsAtt, mKeyAtt, mChordsAtt;
+    std::unique_ptr<ComboAttachment> mStyleAtt, mFeelAtt, mFillsAtt, mKeyAtt, mChordsAtt, mBassSoundAtt;
     std::unique_ptr<SliderAttachment> mVolumeAtt, mBandVolumeAtt;
     juce::String mLastStatus;
 

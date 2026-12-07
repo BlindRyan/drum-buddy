@@ -40,6 +40,7 @@ public:
         Family family = Family::rock;
         bool swing = false;
         int busy = 1;           // 0 simple, 1 normal, 2 busy
+        Inst bassInst = Inst::bass;   // fingered, picked or upright
         double beatsPerBar = 4.0;
         double tempo = 100.0;
         int barInPhrase = 0, phraseLength = 4;   // where this bar is in the progression

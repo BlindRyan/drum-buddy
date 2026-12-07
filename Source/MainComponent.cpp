@@ -134,6 +134,13 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     part(mWinds, "Winds (W)", Part::winds);
     part(mPercussion, "Percussion (C)", Part::percussion);
 
+    mBassSound.addItemList(DrumEngine::bassSoundNames(), 1);
+    mBassSound.setTitle("Bass sound");
+    mBassSound.setTooltip("Which bass plays: the style's choice is upright for swing, picked for rock, fingered for the rest.");
+    label(mBassSoundLabel, "Bass sound", mBassSound);
+    addAndMakeVisible(mBassSound);
+    mBassSound.onChange = [this] { mEngine.setBassSound(mBassSound.getSelectedItemIndex()); saveSettings(); };
+
     mBandVolume.setSliderStyle(juce::Slider::LinearHorizontal);
     mBandVolume.setTextBoxStyle(juce::Slider::TextBoxRight, true, 80, 26);
     mBandVolume.setWantsKeyboardFocus(true);
@@ -177,11 +184,12 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mStrings.setToggleState(settings->getBoolValue("strings", false), juce::sendNotificationSync);
     mWinds.setToggleState(settings->getBoolValue("winds", false), juce::sendNotificationSync);
     mPercussion.setToggleState(settings->getBoolValue("percussion", false), juce::sendNotificationSync);
+    mBassSound.setSelectedItemIndex(juce::jlimit(0, 3, settings->getIntValue("bassSound", 0)), juce::sendNotificationSync);
     mBandVolume.setValue(settings->getDoubleValue("bandVolumeDb", 0.0), juce::sendNotificationSync);
     refreshPresets();
     mReady = true;
 
-    setSize(580, 760);
+    setSize(580, 800);
     mDevices.addChangeListener(this);
     loadKitForCurrentRate();
     loadBand();
@@ -266,6 +274,7 @@ void MainComponent::resized() {
         mPercussion.setBounds(rr);
         r.removeFromTop(gap);
     }
+    row(mBassSound);
     row(mBandVolume);
     row(mPresets);
     {
@@ -477,6 +486,7 @@ void MainComponent::savePreset() {
         p->setAttribute("strings", mStrings.getToggleState());
         p->setAttribute("winds", mWinds.getToggleState());
         p->setAttribute("percussion", mPercussion.getToggleState());
+        p->setAttribute("bassSound", mBassSound.getSelectedItemIndex());
         settings->setValue("presets", xml.get());
         settings->saveIfNeeded();
         refreshPresets();
@@ -503,6 +513,7 @@ void MainComponent::applyPreset(int index) {
         mStrings.setToggleState(p->getBoolAttribute("strings"), juce::sendNotificationSync);
         mWinds.setToggleState(p->getBoolAttribute("winds"), juce::sendNotificationSync);
         mPercussion.setToggleState(p->getBoolAttribute("percussion"), juce::sendNotificationSync);
+        mBassSound.setSelectedItemIndex(p->getIntAttribute("bassSound", 0), juce::sendNotificationSync);
     }
 }
 
@@ -542,7 +553,7 @@ void MainComponent::showAbout() {
     text << "1 Man Band " << JUCE_APPLICATION_VERSION_STRING << ": a band to play along with.\n\n"
          << keyHelp() << "\n\n"
          << "Drums: " << (mEngine.getKit() != nullptr ? mEngine.getKit()->getCredit() : juce::String()) << "\n\n"
-         << "Bass: Growlybass by Karoryfer Lecolds (CC0). Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). "
+         << "Basses: Black And Blue Basses and Meatbass by Karoryfer Lecolds (CC0). Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). "
          << "Trumpet, trombone, strings, flute, clarinet and percussion: Versilian Studios VSCO 2 Community Edition (CC0). "
          << "Alto sax: Weresax by Karoryfer Lecolds (CC0).\n\n"
          << mLib.getCredit() << "\n\n"
@@ -654,6 +665,7 @@ void MainComponent::saveSettings() {
     s->setValue("winds", mWinds.getToggleState());
     s->setValue("percussion", mPercussion.getToggleState());
     s->setValue("bandVolumeDb", mBandVolume.getValue());
+    s->setValue("bassSound", mBassSound.getSelectedItemIndex());
     if (auto xml = mDevices.createStateXml()) s->setValue("audio", xml.get());
     s->saveIfNeeded();
 }

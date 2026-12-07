@@ -47,6 +47,10 @@ public:
     int getProgression() const { return mProgChoice.load(); }
     int progressionInUse() const;
     void setBandVolume(float gain) { mBandVoices.setMaster(gain); }
+    // The bass: 0 the style's choice, 1 fingered, 2 picked, 3 upright
+    void setBassSound(int s) { mBassSound.store(juce::jlimit(0, 3, s)); }
+    int getBassSound() const { return mBassSound.load(); }
+    static juce::StringArray bassSoundNames() { return { "The style's choice", "Fingered (electric)", "Picked (electric)", "Upright (double bass)" }; }
     bool getCurrentChord(Chord& c) const;   // while playing
 
     void start();                                   // count-in first if it is on
@@ -111,7 +115,7 @@ private:
     BandVoices mBandVoices;
     Band mBand;
     std::array<std::atomic<bool>, kNumParts> mParts {};
-    std::atomic<int> mKeyIndex { 4 }, mProgChoice { -1 }, mChordCode { -1 };
+    std::atomic<int> mKeyIndex { 4 }, mProgChoice { -1 }, mChordCode { -1 }, mBassSound { 0 };
     juce::SpinLock mHarmonyLock;
     std::array<BarChords, 32> mProg;
     int mProgLen = 1, mProgOffset = 0;

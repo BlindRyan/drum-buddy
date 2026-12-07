@@ -78,8 +78,8 @@ private:
     juce::ToggleButton mCountIn, mMonitor;
 
     // The band
-    juce::Label mKeyLabel, mProgLabel, mBandVolumeLabel;
-    juce::ComboBox mKey, mProg;
+    juce::Label mKeyLabel, mProgLabel, mBandVolumeLabel, mBassSoundLabel;
+    juce::ComboBox mKey, mProg, mBassSound;
     juce::ToggleButton mBass, mPiano, mHorns, mStrings, mWinds, mPercussion;
     bool anyBand() const;
     juce::Slider mBandVolume;
