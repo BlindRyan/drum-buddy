@@ -47,8 +47,8 @@ MICS = {
     "Ride":         (-10.0, 0.45),
     "OHL":          (0.0, -0.8),
     "OHR":          (0.0, 0.8),
-    "AmbL":         (-7.0, -1.0),
-    "AmbR":         (-7.0, 1.0),
+    "AmbL":         (-16.0, -1.0),
+    "AmbR":         (-16.0, 1.0),
 }
 MAX_TAKES = 4          # round-robin takes kept per velocity layer
 SR = 44100
