@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy: listens to the player, finds their tempo and where the beats fall, so the drums can come in
+// 1 Man Band: listens to the player, finds their tempo and where the beats fall, so the drums can come in
 // on the next bar. Message thread; fed with the engine's 10 ms input frames.
 
 #pragma once

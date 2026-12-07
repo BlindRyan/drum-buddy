@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy plugin window: every control named for screen readers; F, E and S work when it has focus.
+// 1 Man Band plugin window: every control named for screen readers; F, E and S work when it has focus.
 
 #pragma once
 
@@ -28,12 +28,16 @@ private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
     juce::Label mTitle, mStatus;
-    juce::Label mStyleLabel, mFeelLabel, mFillsLabel, mVolumeLabel;
-    juce::ComboBox mStyle, mFeel, mFills;
-    juce::Slider mVolume;
+    juce::Label mStyleLabel, mFeelLabel, mFillsLabel, mVolumeLabel, mKeyLabel, mChordsLabel, mBandVolumeLabel;
+    juce::ComboBox mStyle, mFeel, mFills, mKey, mChords;
+    juce::Slider mVolume, mBandVolume;
+    std::array<juce::ToggleButton, kNumParts> mParts;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    std::vector<std::unique_ptr<ButtonAttachment>> mPartAtts;
+    void togglePart(int i);
     juce::TextButton mFill, mEnd, mAbout;
-    std::unique_ptr<ComboAttachment> mStyleAtt, mFeelAtt, mFillsAtt;
-    std::unique_ptr<SliderAttachment> mVolumeAtt;
+    std::unique_ptr<ComboAttachment> mStyleAtt, mFeelAtt, mFillsAtt, mKeyAtt, mChordsAtt;
+    std::unique_ptr<SliderAttachment> mVolumeAtt, mBandVolumeAtt;
     juce::String mLastStatus;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DrumBuddyEditor)

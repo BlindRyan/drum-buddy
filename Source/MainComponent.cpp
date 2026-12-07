@@ -9,13 +9,14 @@ static const char* const kFeelNames[] = { "Simple", "Normal", "Busy" };
 static const int kFillChoices[] = { 0, 4, 8, 16 };
 
 juce::String MainComponent::keyHelp() {
-    return "Keys that work anywhere in Drum Buddy:\n"
+    return "Keys that work anywhere in 1 Man Band:\n"
            "Space: start or stop the drums (on a button, Space presses the button).\n"
            "L: listen to you play, then bring the drums in at your tempo.\n"
            "F: a fill at the end of this bar. E: end with a crash on the next bar.\n"
            "T: tap the tempo, four taps or more.\n"
            "Ctrl+Up and Ctrl+Down: tempo up or down by 1. Page Up and Page Down: by 10.\n"
-           "Ctrl+1 to Ctrl+9: choose a style. S: say what is playing.";
+           "Ctrl+1 to Ctrl+9: choose a style. S: say what is playing, with the chord.\n"
+           "B, P, H, R, W and C: the bass, piano, horns, strings, winds and percussion on or off.";
 }
 
 MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProperties& props, const juce::File& dataDir)
@@ -26,7 +27,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
 
     auto* settings = mProps.getUserSettings();
 
-    mTitle.setText("Drum Buddy", juce::dontSendNotification);
+    mTitle.setText("1 Man Band", juce::dontSendNotification);
     mTitle.setFont(juce::Font(26.0f, juce::Font::bold));
     addAndMakeVisible(mTitle);
 
@@ -67,7 +68,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     button(mFill, "Fill (F)", [this] { fill(); });
     button(mEnd, "End (E)", [this] { ending(); });
     button(mTap, "Tap tempo (T)", [this] { tapTempo(); });
-    mListen.setTooltip("Start playing your instrument: Drum Buddy finds your tempo and the drums come in on the next bar.");
+    mListen.setTooltip("Start playing your instrument: 1 Man Band finds your tempo and the drums come in on the next bar.");
 
     // Feel and fills
     for (auto* n : kFeelNames) mFeel.addItem(n, mFeel.getNumItems() + 1);
@@ -89,7 +90,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mCountIn.setButtonText("Count in before starting");
     mCountIn.onClick = [this] { mEngine.setCountIn(mCountIn.getToggleState()); saveSettings(); };
     addAndMakeVisible(mCountIn);
-    mMonitor.setButtonText("Hear my instrument through Drum Buddy");
+    mMonitor.setButtonText("Hear my instrument through 1 Man Band");
     mMonitor.setTooltip("Leave this off if you already hear your instrument through your audio interface.");
     mMonitor.onClick = [this] { mEngine.setMonitorInput(mMonitor.getToggleState()); saveSettings(); };
     addAndMakeVisible(mMonitor);
@@ -104,6 +105,44 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     label(mVolumeLabel, "Drum volume", mVolume);
     addAndMakeVisible(mVolume);
     mVolume.onValueChange = [this] { mEngine.setVolume(juce::Decibels::decibelsToGain((float) mVolume.getValue(), -40.0f)); };
+
+    // The band: key, chords, and which instruments play
+    for (int i = 0; i < Key::count(); ++i) mKey.addItem(Key::fromIndex(i).name(), i + 1);
+    mKey.setTitle("Key");
+    mKey.setTooltip("The key the band plays in.");
+    label(mKeyLabel, "Key", mKey);
+    addAndMakeVisible(mKey);
+    mKey.onChange = [this] { mEngine.setKey(Key::fromIndex(juce::jmax(0, mKey.getSelectedItemIndex()))); saveSettings(); };
+
+    mProg.addItem("The style's usual chords", 1);
+    for (size_t i = 0; i < progressions().size(); ++i) mProg.addItem(progressions()[i].name, (int) i + 2);
+    mProg.setTitle("Chords");
+    mProg.setTooltip("The chord progression the band plays, in the key.");
+    label(mProgLabel, "Chords", mProg);
+    addAndMakeVisible(mProg);
+    mProg.onChange = [this] { mEngine.setProgression(mProg.getSelectedItemIndex() - 1); saveSettings(); };
+
+    auto part = [this](juce::ToggleButton& b, const juce::String& text, Part p) {
+        b.setButtonText(text);
+        b.onClick = [this, &b, p] { mEngine.setPart(p, b.getToggleState()); saveSettings(); };
+        addAndMakeVisible(b);
+    };
+    part(mBass, "Bass (B)", Part::bass);
+    part(mPiano, "Piano (P)", Part::piano);
+    part(mHorns, "Horns (H)", Part::horns);
+    part(mStrings, "Strings (R)", Part::strings);
+    part(mWinds, "Winds (W)", Part::winds);
+    part(mPercussion, "Percussion (C)", Part::percussion);
+
+    mBandVolume.setSliderStyle(juce::Slider::LinearHorizontal);
+    mBandVolume.setTextBoxStyle(juce::Slider::TextBoxRight, true, 80, 26);
+    mBandVolume.setWantsKeyboardFocus(true);
+    mBandVolume.setRange(-40.0, 6.0, 1.0);
+    mBandVolume.setTextValueSuffix(" dB");
+    mBandVolume.setTitle("Band volume");
+    label(mBandVolumeLabel, "Band volume", mBandVolume);
+    addAndMakeVisible(mBandVolume);
+    mBandVolume.onValueChange = [this] { mEngine.setBandVolume(juce::Decibels::decibelsToGain((float) mBandVolume.getValue(), -40.0f)); };
 
     // Presets
     mPresets.setTitle("Presets");
@@ -130,12 +169,22 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mCountIn.setToggleState(settings->getBoolValue("countIn", true), juce::sendNotificationSync);
     mMonitor.setToggleState(settings->getBoolValue("monitor", false), juce::sendNotificationSync);
     mVolume.setValue(settings->getDoubleValue("volumeDb", 0.0), juce::sendNotificationSync);
+    mKey.setSelectedItemIndex(juce::jlimit(0, 23, settings->getIntValue("key", 4)), juce::sendNotificationSync);
+    mProg.setSelectedItemIndex(juce::jlimit(0, mProg.getNumItems() - 1, settings->getIntValue("chords", 0)), juce::sendNotificationSync);
+    mBass.setToggleState(settings->getBoolValue("bass", false), juce::sendNotificationSync);
+    mPiano.setToggleState(settings->getBoolValue("piano", false), juce::sendNotificationSync);
+    mHorns.setToggleState(settings->getBoolValue("horns", false), juce::sendNotificationSync);
+    mStrings.setToggleState(settings->getBoolValue("strings", false), juce::sendNotificationSync);
+    mWinds.setToggleState(settings->getBoolValue("winds", false), juce::sendNotificationSync);
+    mPercussion.setToggleState(settings->getBoolValue("percussion", false), juce::sendNotificationSync);
+    mBandVolume.setValue(settings->getDoubleValue("bandVolumeDb", 0.0), juce::sendNotificationSync);
     refreshPresets();
     mReady = true;
 
-    setSize(560, 520);
+    setSize(580, 760);
     mDevices.addChangeListener(this);
     loadKitForCurrentRate();
+    loadBand();
     mDevices.addAudioCallback(this);
     startTimerHz(20);
     juce::Timer::callAfterDelay(300, [sp = juce::Component::SafePointer<MainComponent>(this)] {
@@ -164,6 +213,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
 }
 
 MainComponent::~MainComponent() {
+    mPool.removeAllJobs(true, 20000);
     mDevices.removeAudioCallback(this);
     mDevices.removeChangeListener(this);
     saveSettings();
@@ -198,6 +248,25 @@ void MainComponent::resized() {
     mCountIn.setBounds(r.removeFromTop(h)); r.removeFromTop(2);
     mMonitor.setBounds(r.removeFromTop(h)); r.removeFromTop(gap);
     row(mVolume);
+    row(mKey);
+    row(mProg);
+    {
+        auto rr = r.removeFromTop(h);
+        const int w = rr.getWidth() / 3;
+        mBass.setBounds(rr.removeFromLeft(w));
+        mPiano.setBounds(rr.removeFromLeft(w));
+        mHorns.setBounds(rr);
+        r.removeFromTop(gap);
+    }
+    {
+        auto rr = r.removeFromTop(h);
+        const int w = rr.getWidth() / 3;
+        mStrings.setBounds(rr.removeFromLeft(w));
+        mWinds.setBounds(rr.removeFromLeft(w));
+        mPercussion.setBounds(rr);
+        r.removeFromTop(gap);
+    }
+    row(mBandVolume);
     row(mPresets);
     {
         auto rr = r.removeFromTop(h);
@@ -242,6 +311,12 @@ bool MainComponent::keyPressed(const juce::KeyPress& key) {
         case 'e': ending(); return true;
         case 't': tapTempo(); return true;
         case 's': say(statusText()); return true;
+        case 'b': togglePart(Part::bass, mBass, "Bass"); return true;
+        case 'p': togglePart(Part::piano, mPiano, "Piano"); return true;
+        case 'h': togglePart(Part::horns, mHorns, "Horns"); return true;
+        case 'r': togglePart(Part::strings, mStrings, "Strings"); return true;
+        case 'w': togglePart(Part::winds, mWinds, "Winds"); return true;
+        case 'c': togglePart(Part::percussion, mPercussion, "Percussion"); return true;
         default: break;
     }
     return false;
@@ -334,6 +409,31 @@ void MainComponent::chooseStyle(int index, bool speak) {
     saveSettings();
 }
 
+bool MainComponent::anyBand() const {
+    for (auto* b : { &mBass, &mPiano, &mHorns, &mStrings, &mWinds, &mPercussion }) if (b->getToggleState()) return true;
+    return false;
+}
+
+void MainComponent::togglePart(Part, juce::ToggleButton& b, const juce::String& name) {
+    b.setToggleState(!b.getToggleState(), juce::sendNotificationSync);
+    juce::String text = name + (b.getToggleState() ? " on" : " off");
+    if (b.getToggleState() && mBandState.load() == 0) text << ". Its sounds are still loading";
+    if (b.getToggleState() && mBandState.load() == 2) text << ". " << mBandError;
+    say(text);
+}
+
+// The band's sounds load in the background (they take a few seconds); the drums can play meanwhile
+void MainComponent::loadBand() {
+    mPool.addJob([this] {
+        auto set = std::make_unique<InstrumentSet>();
+        juce::String err;
+        const bool ok = set->load(mDataDir.getChildFile("instruments"), err);
+        mEngine.setInstruments(std::move(set));
+        if (!ok) mBandError = err.isNotEmpty() ? err : juce::String("The band's sounds are missing");
+        mBandState.store(ok ? 1 : 2);
+    });
+}
+
 // ─── Presets ────────────────────────────────────────────────────────────────
 static std::unique_ptr<juce::XmlElement> readPresets(juce::PropertiesFile* s) {
     auto xml = s->getXmlValue("presets");
@@ -351,7 +451,9 @@ void MainComponent::refreshPresets() {
 
 void MainComponent::savePreset() {
     auto* w = new juce::AlertWindow("Save as preset", "A name for this style and tempo:", juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor("name", styleName(mStyle.getSelectedItemIndex()) + " " + juce::String((int) mTempo.getValue()), "Preset name");
+    w->addTextEditor("name", styleName(mStyle.getSelectedItemIndex()) + " " + juce::String((int) mTempo.getValue())
+                                 + (anyBand() ? " in " + mKey.getText() : juce::String()),
+                     "Preset name");
     w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
     w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
     w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int result) {
@@ -367,6 +469,14 @@ void MainComponent::savePreset() {
         p->setAttribute("tempo", (int) mTempo.getValue());
         p->setAttribute("feel", mFeel.getSelectedItemIndex());
         p->setAttribute("fills", mFills.getSelectedItemIndex());
+        p->setAttribute("key", mKey.getSelectedItemIndex());
+        p->setAttribute("chords", mProg.getSelectedItemIndex());
+        p->setAttribute("bass", mBass.getToggleState());
+        p->setAttribute("piano", mPiano.getToggleState());
+        p->setAttribute("horns", mHorns.getToggleState());
+        p->setAttribute("strings", mStrings.getToggleState());
+        p->setAttribute("winds", mWinds.getToggleState());
+        p->setAttribute("percussion", mPercussion.getToggleState());
         settings->setValue("presets", xml.get());
         settings->saveIfNeeded();
         refreshPresets();
@@ -384,6 +494,16 @@ void MainComponent::applyPreset(int index) {
     setTempo(p->getIntAttribute("tempo", 100), false);
     mFeel.setSelectedItemIndex(p->getIntAttribute("feel", 1), juce::sendNotificationSync);
     mFills.setSelectedItemIndex(p->getIntAttribute("fills", 2), juce::sendNotificationSync);
+    if (p->hasAttribute("key")) {
+        mKey.setSelectedItemIndex(p->getIntAttribute("key", 4), juce::sendNotificationSync);
+        mProg.setSelectedItemIndex(p->getIntAttribute("chords", 0), juce::sendNotificationSync);
+        mBass.setToggleState(p->getBoolAttribute("bass"), juce::sendNotificationSync);
+        mPiano.setToggleState(p->getBoolAttribute("piano"), juce::sendNotificationSync);
+        mHorns.setToggleState(p->getBoolAttribute("horns"), juce::sendNotificationSync);
+        mStrings.setToggleState(p->getBoolAttribute("strings"), juce::sendNotificationSync);
+        mWinds.setToggleState(p->getBoolAttribute("winds"), juce::sendNotificationSync);
+        mPercussion.setToggleState(p->getBoolAttribute("percussion"), juce::sendNotificationSync);
+    }
 }
 
 void MainComponent::deletePreset() {
@@ -419,12 +539,15 @@ void MainComponent::showAudioSettings() {
 
 void MainComponent::showAbout() {
     juce::String text;
-    text << "Drum Buddy " << JUCE_APPLICATION_VERSION_STRING << ": a drummer to play along with.\n\n"
+    text << "1 Man Band " << JUCE_APPLICATION_VERSION_STRING << ": a band to play along with.\n\n"
          << keyHelp() << "\n\n"
          << "Drums: " << (mEngine.getKit() != nullptr ? mEngine.getKit()->getCredit() : juce::String()) << "\n\n"
+         << "Bass: Growlybass by Karoryfer Lecolds (CC0). Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). "
+         << "Trumpet, trombone, strings, flute, clarinet and percussion: Versilian Studios VSCO 2 Community Edition (CC0). "
+         << "Alto sax: Weresax by Karoryfer Lecolds (CC0).\n\n"
          << mLib.getCredit() << "\n\n"
          << "Made by BlindRyan with Claude. Free software (GPL 3).";
-    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "About Drum Buddy", text, "Close", this);
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::NoIcon, "About 1 Man Band", text, "Close", this);
 }
 
 // ─── Audio ──────────────────────────────────────────────────────────────────
@@ -460,10 +583,19 @@ juce::String MainComponent::statusText() const {
     const juce::String tempo = juce::String((int) std::round(mEngine.getTempo())) + " BPM";
     if (mListening) return mListener.getStatus() == TempoListener::Status::hearing ? "Listening: hearing you" : "Listening: waiting for you to play";
     switch (mEngine.getState()) {
-        case DrumEngine::State::stopped: return "Stopped. " + style + ", " + tempo;
+        case DrumEngine::State::stopped: {
+            juce::String t = "Stopped. " + style + ", " + tempo;
+            if (anyBand()) t << ", in " << mKey.getText();
+            return t;
+        }
         case DrumEngine::State::waiting: return "Coming in on the next bar, " + tempo;
         case DrumEngine::State::countIn: return "Counting in, " + tempo;
-        case DrumEngine::State::playing: return "Playing " + style + ", " + tempo + ", bar " + juce::String(mEngine.getBar());
+        case DrumEngine::State::playing: {
+            juce::String t = "Playing " + style + ", " + tempo + ", bar " + juce::String(mEngine.getBar());
+            Chord ch;
+            if (anyBand() && mEngine.getCurrentChord(ch)) t << ", " << ch.name();
+            return t;
+        }
     }
     return {};
 }
@@ -513,6 +645,15 @@ void MainComponent::saveSettings() {
     s->setValue("countIn", mCountIn.getToggleState());
     s->setValue("monitor", mMonitor.getToggleState());
     s->setValue("volumeDb", mVolume.getValue());
+    s->setValue("key", mKey.getSelectedItemIndex());
+    s->setValue("chords", mProg.getSelectedItemIndex());
+    s->setValue("bass", mBass.getToggleState());
+    s->setValue("piano", mPiano.getToggleState());
+    s->setValue("horns", mHorns.getToggleState());
+    s->setValue("strings", mStrings.getToggleState());
+    s->setValue("winds", mWinds.getToggleState());
+    s->setValue("percussion", mPercussion.getToggleState());
+    s->setValue("bandVolumeDb", mBandVolume.getValue());
     if (auto xml = mDevices.createStateXml()) s->setValue("audio", xml.get());
     s->saveIfNeeded();
 }

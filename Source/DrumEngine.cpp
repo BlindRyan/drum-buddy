@@ -6,7 +6,17 @@ namespace drumbuddy {
 
 static constexpr double kEarly = 0.12;   // beats before a bar line that may belong to the next bar
 
-DrumEngine::DrumEngine() { mRandom.setSeedRandomly(); }
+DrumEngine::DrumEngine() {
+    mRandom.setSeedRandomly();
+    updateHarmony();
+    // The band's balance against the drums (measured: bass a few dB under the drums, piano and horns lower)
+    mBandVoices.setGain(Inst::bass, 1.2f);
+    mBandVoices.setGain(Inst::piano, 0.3f);
+    for (auto i : { Inst::trumpet, Inst::trumpetStab, Inst::trombone, Inst::tromboneStab, Inst::sax }) mBandVoices.setGain(i, 0.32f);
+    for (auto i : { Inst::violins, Inst::violas, Inst::cellos, Inst::violinsPizz, Inst::cellosPizz }) mBandVoices.setGain(i, 0.38f);
+    for (auto i : { Inst::flute, Inst::fluteStac, Inst::clarinet, Inst::clarinetStac }) mBandVoices.setGain(i, 0.3f);
+    mBandVoices.setGain(Inst::percussion, 0.4f);
+}
 
 void DrumEngine::setKit(std::unique_ptr<DrumKit> kit) {
     {
@@ -19,8 +29,80 @@ void DrumEngine::setKit(std::unique_ptr<DrumKit> kit) {
     mOldKit.reset();   // freed here, outside the audio thread
 }
 
+void DrumEngine::setInstruments(std::unique_ptr<InstrumentSet> set) {
+    {
+        const juce::SpinLock::ScopedLockType lock(mKitLock);
+        mBandVoices.allNotesOff(true);
+        mOldInsts = std::move(mInsts);
+        mInsts = std::move(set);
+        mBandVoices.setInstruments(mInsts.get());
+    }
+    mOldInsts.reset();
+}
+
+int DrumEngine::progressionInUse() const {
+    const int choice = mProgChoice.load();
+    if (choice >= 0) return juce::jmin(choice, (int) progressions().size() - 1);
+    const int st = mStyleRequest.load();
+    if (mLib != nullptr && juce::isPositiveAndBelow(st, (int) mLib->styles().size()))
+        return usualProgressionFor(mLib->styles()[(size_t) st].key);
+    return 0;
+}
+
+void DrumEngine::updateHarmony() {
+    const auto& prog = progressions()[(size_t) progressionInUse()];
+    const Key key = getKey();
+    const auto bars = realise(key.minor ? prog.minor : prog.major, key);
+    const juce::SpinLock::ScopedLockType lock(mHarmonyLock);
+    mProgLen = juce::jlimit(1, (int) mProg.size(), (int) bars.size());
+    for (int i = 0; i < mProgLen; ++i) mProg[(size_t) i] = bars[(size_t) i];
+}
+
+bool DrumEngine::getCurrentChord(Chord& c) const {
+    const int code = mChordCode.load();
+    if (code < 0 || (getState() != State::playing)) return false;
+    c.root = code / 16;
+    c.quality = (Quality) (code % 16);
+    return true;
+}
+
+// The band's notes for a bar: its chords from the progression, and its parts written around the drums
+void DrumEngine::planBand(BarRef& b) {
+    b.band.count = 0;
+    const Key key = getKey();
+    BarChords next;
+    {
+        const juce::SpinLock::ScopedTryLockType lock(mHarmonyLock);
+        if (!lock.isLocked()) return;
+        const int L = mProgLen;
+        const int i = (((b.barNumber - 1 + mProgOffset) % L) + L) % L;
+        b.chords = mProg[(size_t) i];
+        next = mProg[(size_t) ((i + 1) % L)];
+    }
+    if (b.endHit) { b.chords.a = b.chords.b = Chord { key.tonic, key.minor ? Quality::minor : Quality::major }; b.chords.changeBeat = 99.0; }
+    if (b.countIn || !bandOn()) return;
+    const Style* s = currentStyle();
+    Band::Context c;
+    c.drums = b.bar;
+    c.isFill = b.isFill;
+    c.crashOnOne = b.crashOnOne;
+    c.endHit = b.endHit;
+    c.chords = b.chords;
+    c.nextChord = next.a;
+    c.family = Band::familyOf(s != nullptr ? s->key : juce::String("rock"));
+    c.swing = s != nullptr && (s->swing || c.family == Band::Family::blues);
+    c.busy = mBusy.load();
+    c.beatsPerBar = s != nullptr ? (double) s->beatsPerBar : 4.0;
+    c.tempo = mTempo.load();
+    c.phraseLength = mProgLen;
+    c.barInPhrase = (((b.barNumber - 1 + mProgOffset) % mProgLen) + mProgLen) % mProgLen;
+    for (int p = 0; p < kNumParts; ++p) c.parts[(size_t) p] = mParts[(size_t) p].load();
+    mBand.planBar(c, b.band);
+}
+
 void DrumEngine::prepare(double sampleRate) {
     mSampleRate = sampleRate;
+    mBandVoices.prepare(sampleRate);
     mHop = juce::jmax(64, (int) std::lround(sampleRate * 0.01));
     mHopPos = 0;
     mHopEnergy = 0.0;
@@ -89,24 +171,31 @@ const Groove* DrumEngine::pickFill(const Style& s) {
     return best[mRandom.nextInt(juce::jmax(1, n))];
 }
 
-DrumEngine::BarRef DrumEngine::chooseNextBar(bool allowFill) {
+DrumEngine::BarRef DrumEngine::chooseNextBar(bool allowFill, int barNumber) {
     BarRef b;
+    b.barNumber = barNumber;
     const Style* s = currentStyle();
     if (s == nullptr) return b;
+    // Automatic fills every 4, 8 or 16 bars; with the band, at the end of the progression instead
     const int every = mAutoFill.load();
-    const bool fillNow = allowFill && (mFillRequest.exchange(false) || (every > 0 && (mBarsPlayed + 2) % every == 0));
+    int period = every;
+    if (every > 0 && bandOn() && mProgLen > 1) period = mProgLen * juce::jmax(1, (int) std::lround((double) every / mProgLen));
+    const bool autoFill = period > 0 && barNumber > 1 && (barNumber - 1 + mProgOffset + 1) % period == 0;
+    const bool fillNow = allowFill && (mFillRequest.exchange(false) || autoFill);
     if (fillNow)
         if (const Groove* f = pickFill(*s)) {
             b.bar = &f->bars.back();
             b.isFill = true;
             mCrashNext = true;   // a crash on the one after a fill
             ++mGrooveBar;
+            planBand(b);
             return b;
         }
     if (mGroove == nullptr || mGrooveBar >= (int) mGroove->bars.size()) pickGroove(*s);
     if (mGroove == nullptr) return b;
     b.bar = &mGroove->bars[(size_t) mGrooveBar++];
     if (mCrashNext) { b.crashOnOne = true; mCrashNext = false; }
+    planBand(b);
     return b;
 }
 
@@ -120,19 +209,21 @@ void DrumEngine::beginPlaying(bool withCountIn) {
     mFillRequest.store(false);
     mEndRequest.store(false);
     mBarNumber.store(0);
+    mProgOffset = 0;
+    mBand.reset();
     if (withCountIn) {
         mCur = BarRef();
         mCur.countIn = true;
         mState.store((int) State::countIn);
     } else {
         mCrashNext = true;
-        mCur = chooseNextBar(false);
+        mCur = chooseNextBar(false, 1);
         mBarNumber.store(1);
         mState.store((int) State::playing);
     }
     mCrashNext = mCrashNext || withCountIn;
-    mNext = chooseNextBar(false);
-    if (withCountIn) { mNext.crashOnOne = true; mCrashNext = false; }
+    mNext = chooseNextBar(false, withCountIn ? 1 : 2);
+    if (withCountIn) { mNext.crashOnOne = true; mCrashNext = false; planBand(mNext); }
 }
 
 void DrumEngine::advanceBar() {
@@ -156,7 +247,7 @@ void DrumEngine::advanceBar() {
         mPlayingStyle = mStyle.load();
         mGroove = nullptr;
     }
-    mNext = mEnding ? BarRef() : chooseNextBar(true);
+    mNext = mEnding ? BarRef() : chooseNextBar(true, mBarNumber.load() + 1);
 }
 
 // Hits of bar b with from <= beat + shift < to, at their sample positions
@@ -165,6 +256,13 @@ void DrumEngine::playHits(const BarRef& b, double from, double to, double shift,
         const double t = beat + shift;
         if (t >= from && t < to) mVoices.trigger(p, vel, sampleStart + (int) std::floor((t - from) * spb));
     };
+    if (shift == 0.0)
+        for (int i = 0; i < b.band.count; ++i) {
+            const auto& n = b.band.notes[(size_t) i];
+            if (n.beat >= from && n.beat < to)
+                mBandVoices.noteOn(n.inst, n.note, n.velocity, sampleStart + (int) std::floor((n.beat - from) * spb),
+                                   (int) (n.length * spb), n.pan);
+        }
     if (b.countIn) {
         if (shift == 0.0)   // the count: four hi-hat clicks, the first a little louder
             for (int i = 0; i < 4; ++i) hitAt((double) i, Piece::hh_closed, i == 0 ? 112 : 96);
@@ -202,6 +300,7 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
         mStartRequest.store(0);
         mState.store((int) State::stopped);
         mVoices.allNotesOff(false);
+        mBandVoices.allNotesOff(false);
     }
     if (const int req = mStartRequest.exchange(0)) {
         if (req == 2) mState.store((int) State::waiting);
@@ -219,11 +318,14 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
     if (mEndRequest.exchange(false) && (mState.load() == (int) State::playing || mState.load() == (int) State::countIn)) {
         mNext = BarRef();
         mNext.endHit = true;   // the rest of this bar, then the last hit on the one
+        mNext.barNumber = mBarNumber.load() + 1;
+        planBand(mNext);
     }
 
     runBars(pos, numSamples);
 
     mVoices.render(outBuf, 0, numSamples);
+    mBandVoices.render(outBuf, 0, numSamples);
     limit(outBuf, numSamples);
     mClock.store(clock + numSamples);
 }
@@ -240,7 +342,7 @@ void DrumEngine::runBars(int pos, int numSamples) {
         const double spb = mSampleRate * 60.0 / mTempo.load();
         // A fill asked for during this bar replaces the next bar, if there is still time before it
         if (mFillRequest.load() && !mNext.isFill && !mNext.endHit && !mNext.countIn && mBeat < bpb - kEarly - 0.05) {
-            BarRef f = chooseNextBar(true);
+            BarRef f = chooseNextBar(true, mBarNumber.load() + 1);
             if (f.isFill) mNext = f;
         }
         const double beatsLeft = bpb - mBeat;
@@ -249,6 +351,7 @@ void DrumEngine::runBars(int pos, int numSamples) {
         const double to = mBeat + chunk / spb;
         playHits(mCur, mBeat, to, 0.0, pos, spb);
         playHits(mNext, mBeat, to, bpb, pos, spb);   // the next bar's hits played just before its first beat
+        if (!mCur.countIn) { const Chord& ch = mCur.chords.at(mBeat); mChordCode.store(ch.root * 16 + (int) ch.quality); }
         mBeat = to;
         pos += chunk;
         if (chunk == toBarEnd) {
@@ -257,6 +360,14 @@ void DrumEngine::runBars(int pos, int numSamples) {
             if (mState.load() == (int) State::stopped) break;
         }
     }
+}
+
+// The progression lines up with the host's bars: bar 1 of the project is its first chord
+void DrumEngine::alignToHostBar(double barStart, double bpb) {
+    const int hostBar = (int) std::lround(barStart / bpb);
+    mProgOffset = hostBar - (mBarNumber.load() - 1);
+    planBand(mCur);
+    planBand(mNext);
 }
 
 // ─── In a DAW (the plugin) ─────────────────────────────────────────────────
@@ -273,6 +384,7 @@ void DrumEngine::processHost(float* const* out, int numOut, int numSamples, cons
             mHostPlaying = false;
             mState.store((int) State::stopped);
             mVoices.allNotesOff(false);
+            mBandVoices.allNotesOff(false);
         }
     } else {
         setTempo(hp.bpm);
@@ -286,16 +398,18 @@ void DrumEngine::processHost(float* const* out, int numOut, int numSamples, cons
             beginPlaying(false);
             mBeat = hostBeat;
             mHostBarStart = barStart;
+            alignToHostBar(barStart, bpb);
         } else if (mState.load() == (int) State::playing) {
             const bool slightlyAhead = std::abs(barStart + bpb - mHostBarStart) < 1e-3 && mBeat < 0.05 && hostBeat > bpb - 0.05;
             if (slightlyAhead) {
                 // this block finishes the host's bar that we have just ended: nothing to do
             } else if (std::abs(barStart - mHostBarStart) > 1e-3) {   // a new bar we had not reached, a loop or a jump
                 const bool justNext = std::abs(barStart - (mHostBarStart + bpb)) < 1e-3 && mBeat > bpb - 0.05;
-                if (!justNext) mVoices.allNotesOff(false);
+                if (!justNext) { mVoices.allNotesOff(false); mBandVoices.allNotesOff(false); }
                 advanceBar();
                 mHostBarStart = barStart;
                 mBeat = hostBeat;
+                if (!justNext) alignToHostBar(barStart, bpb);
             } else if (std::abs(hostBeat - mBeat) > 0.02) {
                 mBeat = hostBeat;   // drifted or moved within the bar
             }
@@ -303,11 +417,14 @@ void DrumEngine::processHost(float* const* out, int numOut, int numSamples, cons
         if (mEndRequest.exchange(false) && mState.load() == (int) State::playing) {
             mNext = BarRef();
             mNext.endHit = true;
+            mNext.barNumber = mBarNumber.load() + 1;
+            planBand(mNext);
         }
         runBars(0, numSamples);
     }
 
     mVoices.render(outBuf, 0, numSamples);
+    mBandVoices.render(outBuf, 0, numSamples);
     limit(outBuf, numSamples);
     mClock.store(mClock.load() + numSamples);
 }

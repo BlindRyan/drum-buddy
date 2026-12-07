@@ -15,11 +15,11 @@ add_subdirectory(deps/juce)
 set(ASIO_SDK_DIR "" CACHE PATH "Steinberg ASIO SDK folder")
 
 juce_add_gui_app(DrumBuddy
-    PRODUCT_NAME "Drum Buddy"
+    PRODUCT_NAME "1 Man Band"
     COMPANY_NAME "BlindRyan"
     BUNDLE_ID "io.github.blindryan.drumbuddy"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Drum Buddy listens to your instrument to find your tempo.")
+    MICROPHONE_PERMISSION_TEXT "1 Man Band listens to your instrument to find your tempo and chords.")
 
 target_sources(DrumBuddy PRIVATE
     Source/Main.cpp
@@ -28,6 +28,9 @@ target_sources(DrumBuddy PRIVATE
     Source/DrumKit.cpp
     Source/Grooves.cpp
     Source/TempoListener.cpp
+    Source/Instrument.cpp
+    Source/Harmony.cpp
+    Source/Band.cpp
     Source/ScreenReaderAnnouncer.cpp
     Source/ScreenReaderWindows.cpp)
 
@@ -57,7 +60,7 @@ target_link_libraries(DrumBuddy PRIVATE
 
 # ─── The VST3 plugin: the same drummer, following the host's tempo and transport ───
 juce_add_plugin(DrumBuddyPlugin
-    PRODUCT_NAME "Drum Buddy"
+    PRODUCT_NAME "1 Man Band"
     COMPANY_NAME "BlindRyan"
     BUNDLE_ID "io.github.blindryan.drumbuddy.plugin"
     PLUGIN_MANUFACTURER_CODE Blry
@@ -77,6 +80,9 @@ target_sources(DrumBuddyPlugin PRIVATE
     Source/DrumEngine.cpp
     Source/DrumKit.cpp
     Source/Grooves.cpp
+    Source/Instrument.cpp
+    Source/Harmony.cpp
+    Source/Band.cpp
     Source/ScreenReaderAnnouncer.cpp
     Source/ScreenReaderWindows.cpp)
 

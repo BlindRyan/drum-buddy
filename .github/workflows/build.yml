@@ -1,4 +1,4 @@
-# Builds Drum Buddy for Windows (64-bit) with its drum kit and grooves, and publishes it as a release when
+# Builds 1 Man Band for Windows (64-bit) with its drum kit and grooves, and publishes it as a release when
 # main changes.
 name: Build
 on:
@@ -39,6 +39,35 @@ jobs:
           git clone --depth 1 https://github.com/sfzinstruments/drumgizmo.drskit drskit
           python tools/make_kit.py drskit/DrumGizmo/DRSKit kit
 
+      # The band: bass and alto sax (Karoryfer, CC0), piano (Salamander, CC BY 3.0), brass, strings, winds and
+      # percussion (VSCO 2 CE, CC0). Made again only when tools/make_instruments.py changes.
+      - name: Band sounds from the cache
+        id: bandcache
+        uses: actions/cache@v4
+        with:
+          path: instruments
+          key: instruments-${{ hashFiles('tools/make_instruments.py') }}
+
+      - name: Make the band's sounds
+        if: steps.bandcache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          pip install soundfile numpy
+          mkdir -p src && cd src
+          git clone -q --depth 1 https://github.com/sfzinstruments/karoryfer.growlybass
+          git clone -q --depth 1 https://github.com/sfzinstruments/karoryfer.weresax
+          git clone -q --depth 1 https://github.com/sfzinstruments/SalamanderGrandPiano
+          # VSCO is large: only the folders the band uses
+          git clone -q --depth 1 --filter=blob:none --no-checkout https://github.com/sgossner/VSCO-2-CE
+          cd VSCO-2-CE
+          git sparse-checkout set --no-cone "/Brass/Trumpet/sus/" "/Brass/Trumpet/stac/" "/Brass/Tenor Trombone/sus/" "/Brass/Tenor Trombone/stac/" \
+            "/Strings/Violin Section/susVib/" "/Strings/Violin Section/Pizz/" "/Strings/Viola Section/susvib/" \
+            "/Strings/Cello Section/susvib/" "/Strings/Cello Section/pizzT/" "/Woodwinds/Flute/susvib/" "/Woodwinds/Flute/stac/" \
+            "/Woodwinds/Clarinet/susLong/" "/Woodwinds/Clarinet/stac/" "/Percussion/*.wav" "/LICENSE"
+          git checkout -q
+          cd ../..
+          python tools/make_instruments.py src instruments
+
       - name: Get Steinberg's ASIO SDK (for low latency with audio interfaces)
         shell: pwsh
         run: |
@@ -57,31 +86,33 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $out = "Drum Buddy"
-          New-Item -ItemType Directory "$out/DrumBuddyData" | Out-Null
-          Copy-Item "build/DrumBuddy_artefacts/Release/Drum Buddy.exe" $out
-          Copy-Item -Recurse kit "$out/DrumBuddyData/kit"
-          Copy-Item data/grooves.json "$out/DrumBuddyData/"
+          $out = "1 Man Band"
+          New-Item -ItemType Directory "$out/1ManBandData" | Out-Null
+          Copy-Item "build/DrumBuddy_artefacts/Release/1 Man Band.exe" $out
+          Copy-Item -Recurse kit "$out/1ManBandData/kit"
+          Copy-Item data/grooves.json "$out/1ManBandData/"
+          Copy-Item -Recurse instruments "$out/1ManBandData/instruments"
           Copy-Item README.txt, CREDITS.txt, LICENSE $out
-          Compress-Archive -Path $out -DestinationPath Drum-Buddy-Windows.zip
-          # The VST3, with the drum sounds and grooves inside it (Drum Buddy.vst3\Contents\Resources\DrumBuddyData)
-          $vst = "Drum Buddy VST3"
+          Compress-Archive -Path $out -DestinationPath 1-Man-Band-Windows.zip
+          # The VST3, with the drum sounds and grooves inside it (1 Man Band.vst3\Contents\Resources\1ManBandData)
+          $vst = "1 Man Band VST3"
           New-Item -ItemType Directory $vst | Out-Null
-          Copy-Item -Recurse "build/DrumBuddyPlugin_artefacts/Release/VST3/Drum Buddy.vst3" $vst
-          $res = "$vst/Drum Buddy.vst3/Contents/Resources/DrumBuddyData"
+          Copy-Item -Recurse "build/DrumBuddyPlugin_artefacts/Release/VST3/1 Man Band.vst3" $vst
+          $res = "$vst/1 Man Band.vst3/Contents/Resources/1ManBandData"
           New-Item -ItemType Directory -Force $res | Out-Null
           Copy-Item -Recurse kit "$res/kit"
           Copy-Item data/grooves.json $res
+          Copy-Item -Recurse instruments "$res/instruments"
           Copy-Item README-VST3.txt, CREDITS.txt, LICENSE $vst
-          Compress-Archive -Path $vst -DestinationPath Drum-Buddy-VST3-Windows.zip
+          Compress-Archive -Path $vst -DestinationPath 1-Man-Band-VST3-Windows.zip
           Get-ChildItem *.zip
 
       # Checks the drummer plays (renders a few bars) and lists what a screen reader is told at every Tab stop
       - name: Check
         shell: pwsh
         run: |
-          $exe = "Drum Buddy/Drum Buddy.exe"
-          $p = Start-Process -FilePath $exe -ArgumentList "--render","check.wav","--style","rock","--tempo","100","--bars","4" -NoNewWindow -Wait -PassThru -RedirectStandardOutput render.txt
+          $exe = "1 Man Band/1 Man Band.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--render","check.wav","--style","rock","--tempo","100","--bars","4","--band","bass,piano,horns,strings,winds,percussion" -NoNewWindow -Wait -PassThru -RedirectStandardOutput render.txt
           Get-Content render.txt
           if (-not (Test-Path check.wav)) { throw "Rendering failed" }
           $env:DRUMBUDDY_FOCUSWALK = "$PWD/focuswalk.txt"
@@ -92,8 +123,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Drum-Buddy-Windows
-          path: "*.zip"
+          name: 1-Man-Band-Windows
+          path: "1-Man-Band-*.zip"
 
       - name: Publish the release
         if: github.ref == 'refs/heads/main'
@@ -102,4 +133,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $stamp = "${{ steps.stamp.outputs.stamp }}"
-          gh release create $stamp Drum-Buddy-Windows.zip Drum-Buddy-VST3-Windows.zip --target "${{ github.sha }}" --title "Drum Buddy (build $stamp)" --notes "Drum Buddy for Windows. Unzip it, open the Drum Buddy folder and run Drum Buddy.exe. README.txt has the keys. The VST3 is in Drum-Buddy-VST3-Windows.zip; README-VST3.txt says how to add it to REAPER."
+          gh release create $stamp 1-Man-Band-Windows.zip 1-Man-Band-VST3-Windows.zip --target "${{ github.sha }}" --title "1 Man Band (build $stamp)" --notes "1 Man Band for Windows. Unzip it, open the 1 Man Band folder and run 1 Man Band.exe. README.txt has the keys. The VST3 is in 1-Man-Band-VST3-Windows.zip; README-VST3.txt says how to add it to REAPER."

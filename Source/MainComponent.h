@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy: the window. Every control has a name a screen reader reads, and the main actions have keys
+// 1 Man Band: the window. Every control has a name a screen reader reads, and the main actions have keys
 // that work from anywhere in the window.
 
 #pragma once
@@ -47,6 +47,8 @@ private:
     void applyPreset(int index);
     void refreshPresets();
     void showAudioSettings();
+    void togglePart(Part p, juce::ToggleButton& b, const juce::String& name);
+    void loadBand();
     void showAbout();
     void say(const juce::String& text, bool interrupt = true);
     void saveSettings();
@@ -74,6 +76,16 @@ private:
     juce::Slider mTempo, mVolume;
     juce::TextButton mPlay, mListen, mFill, mEnd, mTap, mSavePreset, mDeletePreset, mAudio, mAbout;
     juce::ToggleButton mCountIn, mMonitor;
+
+    // The band
+    juce::Label mKeyLabel, mProgLabel, mBandVolumeLabel;
+    juce::ComboBox mKey, mProg;
+    juce::ToggleButton mBass, mPiano, mHorns, mStrings, mWinds, mPercussion;
+    bool anyBand() const;
+    juce::Slider mBandVolume;
+    std::atomic<int> mBandState { 0 };   // 0 loading, 1 ready, 2 failed
+    juce::String mBandError;
+    juce::ThreadPool mPool { 1 };        // loads the band's sounds; declared last so it finishes first
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

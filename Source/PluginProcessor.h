@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy as a VST3 instrument: the drummer plays while the host plays, at the host's tempo, locked to its
+// 1 Man Band as a VST3 instrument: the drummer plays while the host plays, at the host's tempo, locked to its
 // bars. Style, feel, automatic fills and volume are parameters (saved with the project, and reachable from the
 // host's parameter list, for example OSARA's FX parameters in REAPER).
 
@@ -22,7 +22,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "Drum Buddy"; }
+    const juce::String getName() const override { return "1 Man Band"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -54,7 +54,7 @@ private:
 
     class KitLoader : public juce::Thread {
     public:
-        explicit KitLoader(DrumBuddyProcessor& p) : juce::Thread("Drum Buddy kit"), mOwner(p) {}
+        explicit KitLoader(DrumBuddyProcessor& p) : juce::Thread("1 Man Band kit"), mOwner(p) {}
         void run() override;
         double rate = 0.0;
     private:
@@ -68,6 +68,7 @@ private:
     KitLoader mLoader { *this };
     std::atomic<double> mKitRate { 0.0 };
     std::atomic<bool> mKitLoading { false };
+    bool mBandLoaded = false;
     juce::CriticalSection mErrorLock;
     juce::String mKitError;
     std::atomic<double> mHostBpm { 0.0 };

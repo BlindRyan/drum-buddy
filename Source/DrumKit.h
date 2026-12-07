@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy: the sampled drum kit, and the voices that play its hits.
+// 1 Man Band: the sampled drum kit, and the voices that play its hits.
 
 #pragma once
 

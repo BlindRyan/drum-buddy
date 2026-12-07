@@ -3,11 +3,19 @@ DRUM BUDDY CREDITS
 Drum sounds: the DRSKit by the DrumGizmo team (Lars Muldjord, Bent Bisballe Nyeng) with Jes Eiler of
 DRSDrums, SFZ port by kinwie. Creative Commons Attribution 4.0 (CC BY 4.0).
 https://drumgizmo.org  https://github.com/sfzinstruments/drumgizmo.drskit
-Mixed from its 13 microphones to stereo for Drum Buddy.
+Mixed from its 13 microphones to stereo for 1 Man Band.
 
 Grooves: played by professional drummers, from the Groove MIDI Dataset by Google (Jon Gillick, Adam Roberts,
 Jesse Engel, Douglas Eck, David Bamman: "Learning to Groove with Inverse Sequence Transformations", ICML 2019).
 Creative Commons Attribution 4.0 (CC BY 4.0). https://magenta.tensorflow.org/datasets/groove
 
-Made with JUCE (GPL 3). Drum Buddy is free software under the GNU General Public License version 3.
+The band:
+Bass: Growlybass by Karoryfer Lecolds (CC0). Alto sax: Weresax by Karoryfer Lecolds (CC0).
+https://github.com/sfzinstruments/karoryfer.growlybass  https://github.com/sfzinstruments/karoryfer.weresax
+Piano: Salamander Grand Piano by Alexander Holm (Creative Commons Attribution 3.0, CC BY 3.0).
+https://github.com/sfzinstruments/SalamanderGrandPiano
+Trumpet, trombone, strings, flute, clarinet and percussion: Versilian Studios Chamber Orchestra 2 Community
+Edition (CC0). https://github.com/sgossner/VSCO-2-CE
+
+Made with JUCE (GPL 3). 1 Man Band is free software under the GNU General Public License version 3.
 Made by BlindRyan with Claude.

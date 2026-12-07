@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy: the grooves and fills, played by real drummers (grooves.json, made by tools/make_grooves.py).
+// 1 Man Band: the grooves and fills, played by real drummers (grooves.json, made by tools/make_grooves.py).
 
 #pragma once
 

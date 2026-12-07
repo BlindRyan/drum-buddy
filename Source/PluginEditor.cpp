@@ -6,10 +6,10 @@
 namespace drumbuddy {
 
 DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEditor(p), mProc(p) {
-    setTitle("Drum Buddy");
+    setTitle("1 Man Band");
     setWantsKeyboardFocus(true);
 
-    mTitle.setText("Drum Buddy", juce::dontSendNotification);
+    mTitle.setText("1 Man Band", juce::dontSendNotification);
     mTitle.setFont(juce::Font(24.0f, juce::Font::bold));
     addAndMakeVisible(mTitle);
 
@@ -43,6 +43,30 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
     mVolumeAtt = std::make_unique<SliderAttachment>(mProc.params(), "volume", mVolume);
     mVolume.setTextValueSuffix(" dB");
 
+    // The band
+    juce::StringArray keys, chords { "The style's usual chords" };
+    for (int i = 0; i < Key::count(); ++i) keys.add(Key::fromIndex(i).name());
+    for (const auto& pr : progressions()) chords.add(pr.name);
+    combo(mKey, "Key", keys, mKeyLabel);
+    combo(mChords, "Chords", chords, mChordsLabel);
+    mKeyAtt = std::make_unique<ComboAttachment>(mProc.params(), "key", mKey);
+    mChordsAtt = std::make_unique<ComboAttachment>(mProc.params(), "chords", mChords);
+    static const char* const ids[] = { "bass", "piano", "horns", "strings", "winds", "percussion" };
+    static const char* const names[] = { "Bass (B)", "Piano (P)", "Horns (H)", "Strings (R)", "Winds (W)", "Percussion (C)" };
+    for (int i = 0; i < kNumParts; ++i) {
+        mParts[(size_t) i].setButtonText(names[i]);
+        addAndMakeVisible(mParts[(size_t) i]);
+        mPartAtts.push_back(std::make_unique<ButtonAttachment>(mProc.params(), ids[i], mParts[(size_t) i]));
+    }
+    mBandVolume.setSliderStyle(juce::Slider::LinearHorizontal);
+    mBandVolume.setTextBoxStyle(juce::Slider::TextBoxRight, true, 80, 26);
+    mBandVolume.setWantsKeyboardFocus(true);
+    mBandVolume.setTitle("Band volume");
+    label(mBandVolumeLabel, "Band volume", mBandVolume);
+    addAndMakeVisible(mBandVolume);
+    mBandVolumeAtt = std::make_unique<SliderAttachment>(mProc.params(), "bandVolume", mBandVolume);
+    mBandVolume.setTextValueSuffix(" dB");
+
     auto button = [this](juce::TextButton& b, const juce::String& text, std::function<void()> f) {
         b.setButtonText(text);
         b.onClick = std::move(f);
@@ -55,7 +79,7 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
     mStatus.setWantsKeyboardFocus(true);   // screen readers can Tab to what is happening
     addAndMakeVisible(mStatus);
 
-    setSize(500, 330);
+    setSize(520, 560);
     timerCallback();
     startTimerHz(5);
 }
@@ -73,6 +97,15 @@ void DrumBuddyEditor::resized() {
     mFeel.setBounds(row());
     mFills.setBounds(row());
     mVolume.setBounds(row());
+    mKey.setBounds(row());
+    mChords.setBounds(row());
+    for (int line = 0; line < 2; ++line) {
+        auto rr = r.removeFromTop(30);
+        r.removeFromTop(6);
+        const int w = rr.getWidth() / 3;
+        for (int k = 0; k < 3; ++k) mParts[(size_t) (line * 3 + k)].setBounds(k < 2 ? rr.removeFromLeft(w) : rr);
+    }
+    mBandVolume.setBounds(row());
     auto buttons = r.removeFromTop(32);
     r.removeFromTop(10);
     mFill.setBounds(buttons.removeFromLeft(110));
@@ -106,16 +139,25 @@ void DrumBuddyEditor::ending() {
     say("Ending");
 }
 
+void DrumBuddyEditor::togglePart(int i) {
+    auto& b = mParts[(size_t) i];
+    b.setToggleState(!b.getToggleState(), juce::sendNotificationSync);
+    say(b.getButtonText().upToFirstOccurrenceOf(" (", false, false) + (b.getToggleState() ? " on" : " off"));
+}
+
 void DrumBuddyEditor::showAbout() {
     juce::AlertWindow::showMessageBoxAsync(
-        juce::MessageBoxIconType::InfoIcon, "Drum Buddy",
+        juce::MessageBoxIconType::InfoIcon, "1 Man Band",
         "The drums play while the project plays, at the project's tempo, starting with each bar.\n"
         "F: a fill at the end of this bar. E: end with a crash on the next bar; they start again the next time the project plays.\n"
         "S: say what is playing. Ctrl+1 to Ctrl+9: choose a style.\n"
+        "B, P, H, R, W and C: the bass, piano, horns, strings, winds and percussion on or off. They play in the key "
+        "and chords you choose, lined up with the project's bars.\n"
         "Style, feel, automatic fills and drum volume are saved with the project, and can be changed from the "
         "host's list of parameters too.\n\n"
         "Drum sounds: the DRSKit by the DrumGizmo team (CC BY 4.0). Grooves: the Groove MIDI Dataset by Google "
-        "(CC BY 4.0). Free software under the GNU GPL 3.");
+        "(CC BY 4.0). Bass and alto sax: Karoryfer Lecolds (CC0). Piano: Salamander Grand Piano by Alexander Holm (CC BY 3.0). "
+        "Brass, strings, winds and percussion: Versilian Studios VSCO 2 CE (CC0). Free software under the GNU GPL 3.");
 }
 
 bool DrumBuddyEditor::keyPressed(const juce::KeyPress& key) {
@@ -125,6 +167,8 @@ bool DrumBuddyEditor::keyPressed(const juce::KeyPress& key) {
         if (c == 'f') { fill(); return true; }
         if (c == 'e') { ending(); return true; }
         if (c == 's') { say(mProc.statusText()); return true; }
+        const char* keys = "bphrwc";
+        for (int i = 0; i < kNumParts; ++i) if (c == keys[i]) { togglePart(i); return true; }
     }
     if (mods.isCommandDown() && key.getKeyCode() >= '1' && key.getKeyCode() <= '9') {
         const int i = key.getKeyCode() - '1';

@@ -6,19 +6,23 @@
 namespace drumbuddy {
 
 static const int kFillBars[] = { 0, 4, 8, 16 };
+static const char* const kParamIds[] = { "style", "feel", "fills", "volume", "key", "chords",
+                                          "bass", "piano", "horns", "strings", "winds", "percussion", "bandVolume" };
+static const char* const kPartIds[] = { "bass", "piano", "horns", "strings", "winds", "percussion" };
+static const char* const kPartNames[] = { "Bass", "Piano", "Horns", "Strings", "Winds", "Percussion" };
 
-// The drum sounds and grooves: inside the plugin (Drum Buddy.vst3/Contents/Resources/DrumBuddyData), or the
-// folder in DRUMBUDDY_DATA, or Drum Buddy's folder in the shared application data
+// The drum sounds and grooves: inside the plugin (1 Man Band.vst3/Contents/Resources/1ManBandData), or the
+// folder in DRUMBUDDY_DATA, or 1 Man Band's folder in the shared application data
 static juce::File findDataDir() {
     const auto env = juce::SystemStats::getEnvironmentVariable("DRUMBUDDY_DATA", {});
     if (env.isNotEmpty() && juce::File(env).isDirectory()) return juce::File(env);
     const auto module = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-    const auto inBundle = module.getParentDirectory().getParentDirectory().getChildFile("Resources").getChildFile("DrumBuddyData");
+    const auto inBundle = module.getParentDirectory().getParentDirectory().getChildFile("Resources").getChildFile("1ManBandData");
     if (inBundle.isDirectory()) return inBundle;
-    const auto beside = module.getParentDirectory().getChildFile("DrumBuddyData");
+    const auto beside = module.getParentDirectory().getChildFile("1ManBandData");
     if (beside.isDirectory()) return beside;
     return juce::File::getSpecialLocation(juce::File::commonApplicationDataDirectory)
-        .getChildFile("Drum Buddy").getChildFile("DrumBuddyData");
+        .getChildFile("1 Man Band").getChildFile("1ManBandData");
 }
 
 juce::StringArray DrumBuddyProcessor::styleNames(const GrooveLibrary& lib) {
@@ -33,12 +37,12 @@ DrumBuddyProcessor::DrumBuddyProcessor()
       mDataDir(findDataDir()),
       mParams(*this, nullptr, "DrumBuddy", (mLib.load(mDataDir.getChildFile("grooves.json"), mLibError), makeLayout())) {
     mEngine.setLibrary(&mLib);
-    for (auto* id : { "style", "feel", "fills", "volume" }) mParams.addParameterListener(id, this);
+    for (auto* id : kParamIds) mParams.addParameterListener(id, this);
     applyParams();
 }
 
 DrumBuddyProcessor::~DrumBuddyProcessor() {
-    for (auto* id : { "style", "feel", "fills", "volume" }) mParams.removeParameterListener(id, this);
+    for (auto* id : kParamIds) mParams.removeParameterListener(id, this);
     mLoader.stopThread(10000);
 }
 
@@ -54,6 +58,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout DrumBuddyProcessor::makeLayo
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID { "volume", 1 }, "Drum volume", juce::NormalisableRange<float>(-40.0f, 6.0f, 0.5f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel("dB")));
+    // The band
+    juce::StringArray keys, chords { "The style's usual chords" };
+    for (int i = 0; i < Key::count(); ++i) keys.add(Key::fromIndex(i).name());
+    for (const auto& p : progressions()) chords.add(p.name);
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "key", 1 }, "Key", keys, 4));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "chords", 1 }, "Chords", chords, 0));
+    for (int i = 0; i < kNumParts; ++i)
+        layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { kPartIds[i], 1 }, kPartNames[i], false));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "bandVolume", 1 }, "Band volume", juce::NormalisableRange<float>(-40.0f, 6.0f, 0.5f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("dB")));
     return layout;
 }
 
@@ -65,6 +80,12 @@ void DrumBuddyProcessor::applyParams() {
     mEngine.setBusy((int) std::lround(get("feel")));
     mEngine.setAutoFill(kFillBars[juce::jlimit(0, 3, (int) std::lround(get("fills")))]);
     mEngine.setVolume(juce::Decibels::decibelsToGain(get("volume"), -40.0f));
+    const Key key = Key::fromIndex(juce::jlimit(0, 23, (int) std::lround(get("key"))));
+    if (key.toIndex() != mEngine.getKey().toIndex()) mEngine.setKey(key);
+    const int prog = (int) std::lround(get("chords")) - 1;
+    if (prog != mEngine.getProgression()) mEngine.setProgression(prog);
+    for (int i = 0; i < kNumParts; ++i) mEngine.setPart((Part) i, get(kPartIds[i]) > 0.5f);
+    mEngine.setBandVolume(juce::Decibels::decibelsToGain(get("bandVolume"), -40.0f));
 }
 
 bool DrumBuddyProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -85,6 +106,13 @@ void DrumBuddyProcessor::loadKit(double sampleRate) {
 }
 
 void DrumBuddyProcessor::KitLoader::run() {
+    if (!mOwner.mBandLoaded) {
+        auto set = std::make_unique<InstrumentSet>();
+        juce::String e;
+        set->load(mOwner.mDataDir.getChildFile("instruments"), e);
+        mOwner.mEngine.setInstruments(std::move(set));
+        mOwner.mBandLoaded = true;
+    }
     juce::String error;
     auto kit = std::make_unique<DrumKit>();
     if (kit->load(mOwner.mDataDir.getChildFile("kit"), rate, error)) {
@@ -140,7 +168,10 @@ juce::String DrumBuddyProcessor::statusText() const {
     const auto bpm = juce::String(std::lround(mHostBpm.load())) + " BPM";
     if (!mHostIsPlaying.load()) return "Ready. " + name + ", " + bpm + ". The drums play when the project plays";
     if (mEngine.getState() == DrumEngine::State::stopped) return "Ended. They start again next time the project plays";
-    return "Playing " + name + ", " + bpm + ", bar " + juce::String(mEngine.getBar());
+    juce::String t = "Playing " + name + ", " + bpm + ", bar " + juce::String(mEngine.getBar());
+    Chord ch;
+    if (mEngine.getCurrentChord(ch)) for (int i = 0; i < kNumParts; ++i) if (mEngine.getPart((Part) i)) { t << ", " << ch.name(); break; }
+    return t;
 }
 
 void DrumBuddyProcessor::getStateInformation(juce::MemoryBlock& dest) {

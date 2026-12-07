@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Drum Buddy: the application. Also, for testing without a window:
+// 1 Man Band: the application. Also, for testing without a window:
 //   --render <out.wav> [--style rock] [--tempo 100] [--bars 8] [--feel 1] [--fills 4] [--rate 44100] [--countin]
 //   --listen-test <in.wav>     prints the tempo and first bar line it hears
 //   --data <folder>            where kit/ and grooves.json are
@@ -15,10 +15,10 @@ static juce::File findDataDir(const juce::StringArray& args) {
     if (env.isNotEmpty()) return juce::File(env);
     const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
    #if JUCE_MAC
-    const auto res = exe.getParentDirectory().getParentDirectory().getChildFile("Resources").getChildFile("DrumBuddyData");
+    const auto res = exe.getParentDirectory().getParentDirectory().getChildFile("Resources").getChildFile("1ManBandData");
     if (res.isDirectory()) return res;
    #endif
-    return exe.getParentDirectory().getChildFile("DrumBuddyData");
+    return exe.getParentDirectory().getChildFile("1ManBandData");
 }
 
 static juce::String argAfter(const juce::StringArray& args, const juce::String& name, const juce::String& def) {
@@ -46,6 +46,23 @@ static int runRender(const juce::StringArray& args) {
     engine.setBusy(argAfter(args, "--feel", "1").getIntValue());
     engine.setAutoFill(argAfter(args, "--fills", "4").getIntValue());
     engine.setCountIn(args.contains("--countin"));
+    // The band: --band bass,piano,horns  --key 4 (E major; 12-23 minor)  --prog 0..11
+    const auto band = argAfter(args, "--band", "");
+    if (band.isNotEmpty()) {
+        auto set = std::make_unique<InstrumentSet>();
+        juce::String e;
+        if (!set->load(data.getChildFile("instruments"), e)) std::cerr << e << std::endl;
+        engine.setInstruments(std::move(set));
+        engine.setPart(Part::bass, band.contains("bass"));
+        engine.setPart(Part::piano, band.contains("piano"));
+        engine.setPart(Part::horns, band.contains("horns"));
+        engine.setPart(Part::strings, band.contains("strings"));
+        engine.setPart(Part::winds, band.contains("winds"));
+        engine.setPart(Part::percussion, band.contains("percussion"));
+        engine.setKey(Key::fromIndex(argAfter(args, "--key", "4").getIntValue()));
+        engine.setProgression(argAfter(args, "--prog", "-1").getIntValue());
+    }
+    if (args.contains("--nodrums")) engine.setVolume(0.0f);
     const int bars = argAfter(args, "--bars", "8").getIntValue();
     engine.start();
     const int n = (int) (rate * 60.0 / tempo * 4.0 * (bars + (args.contains("--countin") ? 1 : 0)) + rate * 2.0);
@@ -140,7 +157,7 @@ static int runListenTest(const juce::StringArray& args) {
 
 class DrumBuddyApp : public juce::JUCEApplication {
 public:
-    const juce::String getApplicationName() override { return "Drum Buddy"; }
+    const juce::String getApplicationName() override { return "1 Man Band"; }
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override { return false; }
 
@@ -151,9 +168,9 @@ public:
     if (args.contains("--listen-test")) { setApplicationReturnValue(runListenTest(args)); quit(); return; }
 
         juce::PropertiesFile::Options o;
-        o.applicationName = "Drum Buddy";
+        o.applicationName = "1 Man Band";
         o.filenameSuffix = ".settings";
-        o.folderName = "Drum Buddy";
+        o.folderName = "1 Man Band";
         o.osxLibrarySubFolder = "Application Support";
         mProps.setStorageParameters(o);
 
@@ -178,7 +195,7 @@ private:
     class MainWindow : public juce::DocumentWindow {
     public:
         explicit MainWindow(juce::Component* content)
-            : DocumentWindow("Drum Buddy", juce::Desktop::getInstance().getDefaultLookAndFeel()
+            : DocumentWindow("1 Man Band", juce::Desktop::getInstance().getDefaultLookAndFeel()
                              .findColour(juce::ResizableWindow::backgroundColourId), DocumentWindow::allButtons) {
             setUsingNativeTitleBar(true);
             setContentOwned(content, true);
