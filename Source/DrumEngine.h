@@ -88,7 +88,8 @@ public:
     bool isWaitingForPlayer() const { return mWaiting.load(); }
 
     void start();                                   // count-in first if it is on
-    void startAt(juce::int64 clock, double bpm);    // the first bar starts exactly at that sample (listen mode)
+    // Listen mode: the band starts exactly at that sample, on that beat of the bar (0 = the one)
+    void startAt(juce::int64 clock, double bpm, double beatInBar = 0.0);
     void stop();                                    // at once, with a short fade
     void requestFill() { mFillRequest.store(true); }
     void requestEnding() { mEndRequest.store(true); }
@@ -97,6 +98,13 @@ public:
     int getBar() const { return mBarNumber.load(); }   // 1 = the first bar after the count-in
     juce::int64 getClock() const { return mClock.load(); }
     double getSampleRate() const { return mSampleRate; }
+    int getBeatsPerBar() const { return (int) beatsPerBar(); }
+
+    // Following the player's timing (standalone). The output clock of each beat the band has played, newest last;
+    // returns how many it gave (up to max)
+    int recentBeatClocks(juce::int64* dest, int max) const;
+    // Moves the band by this many beats (positive: ahead), smoothly over the next beat or two
+    void nudgeBeats(double beats) { mNudgeRequested.store(mNudgeRequested.load() + beats); }
 
     // What the input heard, for the tempo listener: one frame every 10 ms
     struct Frame { juce::int64 clock; float onset; float levelDb; };
@@ -134,7 +142,7 @@ private:
     void pickGroove(const Style& s);
     const Groove* pickFill(const Style& s);
     void advanceBar();
-    void runBars(int pos, int numSamples);
+    void runBars(int pos, int numSamples, bool allowNudge);
     void alignToHostBar(double barStart, double bpb);
     void capture(const float* const* in, int numIn, int numSamples);
     void applyChordChange();
@@ -181,7 +189,7 @@ private:
     // Waiting for the player (plugin)
     std::atomic<bool> mWaitForPlayer { false }, mWaiting { false };
     int mHeardBlocks = 0;
-    juce::int64 mStartAtHostBar = -1;
+    double mStartAtPpq = -1.0;
     double mSampleRate = 44100.0;
     juce::Random mRandom;
 
@@ -190,6 +198,13 @@ private:
     std::atomic<bool> mCountIn { true }, mMonitor { false }, mListening { false };
     std::atomic<int> mStartRequest { 0 };     // 1 start, 2 start at mStartClock
     std::atomic<juce::int64> mStartClock { 0 };
+    std::atomic<double> mStartBeat { 0.0 };
+    // Following the player's timing
+    std::atomic<double> mNudgeRequested { 0.0 };   // written by the message thread
+    double mNudgeDone = 0.0;                        // audio thread
+    static constexpr int kBeatRing = 32;
+    std::array<std::atomic<juce::int64>, kBeatRing> mBeatClocks {};
+    std::atomic<juce::int64> mBeatCount { 0 };
     std::atomic<bool> mStopRequest { false }, mFillRequest { false }, mEndRequest { false };
     std::atomic<int> mState { (int) State::stopped }, mBarNumber { 0 };
     std::atomic<juce::int64> mClock { 0 };

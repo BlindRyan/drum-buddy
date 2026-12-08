@@ -2,11 +2,15 @@
 // 1 Man Band: the application. Also, for testing without a window:
 //   --render <out.wav> [--style rock] [--tempo 100] [--bars 8] [--feel 1] [--fills 4] [--rate 44100] [--countin]
 //   --listen-test <in.wav>     prints the tempo and first bar line it hears
+//   --jam-test [--tempo 100] [--drift 8] [--jitter 15] [--latency 20] [--latency-error 0] [--eighths] [--next-bar]
+//                              a pretend player (with drifting tempo) plays; the band listens, comes in and follows
 //   --data <folder>            where kit/ and grooves.json are
 
 #include "MainComponent.h"
 #include "ChordListener.h"
 #include "LiveListener.h"
+#include "JamController.h"
+#include <set>
 
 using namespace drumbuddy;
 
@@ -342,6 +346,126 @@ static int runListenTest(const juce::StringArray& args) {
     return res.bpm > 0 ? 0 : 2;
 }
 
+// Test aid: a pretend player plucks on every beat (and, with --eighths, softer in between), starting at 120 BPM-ish
+// and drifting; their timing wobbles by --jitter ms. The band listens, comes in and follows. Prints how long the
+// band took to come in and how far its beats were from the player's, and writes both to --out (jam.wav)
+static int runJamTest(const juce::StringArray& args) {
+    const juce::File data = findDataDir(args);
+    const double rate = 48000.0;
+    const double bpm0 = argAfter(args, "--tempo", "100").getDoubleValue();
+    const double drift = argAfter(args, "--drift", "8").getDoubleValue();          // BPM gained over the test
+    const double jitterMs = argAfter(args, "--jitter", "15").getDoubleValue();
+    const double latMs = argAfter(args, "--latency", "20").getDoubleValue();        // input latency (real)
+    const double latErrMs = argAfter(args, "--latency-error", "0").getDoubleValue();// what the program believes is off by
+    const double seconds = argAfter(args, "--seconds", "40").getDoubleValue();
+    const double startAt = 0.7;
+    const int n = (int) (rate * seconds);
+    // The player's beats: tempo drifting in a slow curve, so it speeds up and settles
+    juce::Random rnd(argAfter(args, "--seed", "3").getIntValue());
+    std::vector<double> beats;
+    {
+        double t = startAt, b = 0;
+        while (t < seconds - 1.0) {
+            beats.push_back(t + (rnd.nextFloat() * 2.0 - 1.0) * jitterMs / 1000.0 * 0.866);
+            const double frac = (t - startAt) / (seconds - startAt);
+            const double bpm = bpm0 + drift * std::sin(frac * juce::MathConstants<double>::pi * 1.5);
+            t += 60.0 / bpm;
+            b += 1;
+        }
+    }
+    juce::AudioBuffer<float> player(1, n);
+    player.clear();
+    auto pluck = [&](double time, float amp, float freq) {
+        const int s0 = (int) (time * rate);
+        for (int i = 0; i < (int) (rate * 0.5) && s0 + i < n; ++i) {
+            if (s0 + i < 0) continue;
+            const double t = i / rate;
+            const double env = std::exp(-t / 0.25) * juce::jmin(1.0, t / 0.002);
+            double v = 0.6 * std::sin(2 * juce::MathConstants<double>::pi * freq * t) + 0.3 * std::sin(2 * juce::MathConstants<double>::pi * freq * 2 * t)
+                     + 0.15 * std::sin(2 * juce::MathConstants<double>::pi * freq * 3 * t);
+            if (t < 0.006) v += (rnd.nextFloat() * 2 - 1) * 0.6;
+            player.addSample(0, s0 + i, (float) (amp * env * v));
+        }
+    };
+    const float chordFreqs[4] = { 196.0f, 146.8f, 164.8f, 130.8f };
+    for (size_t i = 0; i < beats.size(); ++i) {
+        const float f = chordFreqs[(i / 4) % 4];
+        pluck(beats[i], i % 4 == 0 ? 0.6f : 0.45f, f);
+        if (args.contains("--eighths") && i + 1 < beats.size()) pluck(0.5 * (beats[i] + beats[i + 1]), 0.3f, f * 1.5f);
+    }
+    for (int i = 0; i < n; ++i) player.addSample(0, i, (rnd.nextFloat() * 2 - 1) * 0.0003f);
+
+    GrooveLibrary lib;
+    juce::String err;
+    lib.load(data.getChildFile("grooves.json"), err);
+    auto kit = std::make_unique<DrumKit>();
+    if (!kit->load(data.getChildFile("kit"), rate, err)) std::cerr << "No kit: " << err << std::endl;
+    DrumEngine engine;
+    engine.setLibrary(&lib);
+    engine.setKit(std::move(kit));
+    engine.prepare(rate);
+    engine.setStyle(juce::jmax(0, lib.indexOf(argAfter(args, "--style", "rock"))));
+    engine.setAutoFill(0);
+    JamController jam(engine);
+    jam.setComeIn(args.contains("--next-bar") ? JamController::ComeIn::nextBar : JamController::ComeIn::nextBeat);
+    jam.setFollowTiming(!args.contains("--no-follow"));
+    const int latency = (int) std::lround(latMs / 1000.0 * rate);
+    jam.setLatency((juce::int64) std::lround((latMs + latErrMs) / 1000.0 * rate));
+    jam.beginListening();
+
+    const int block = 480;
+    juce::AudioBuffer<float> out(2, n), tmp(2, block), in(1, block);
+    out.clear();
+    std::set<juce::int64> bandBeats;
+    double startedAt = -1;
+    for (int pos = 0; pos + block <= n; pos += block) {
+        in.clear();
+        for (int i = 0; i < block; ++i) if (pos + i - latency >= 0) in.setSample(0, i, player.getSample(0, pos + i - latency));
+        const float* ins[1] = { in.getReadPointer(0) };
+        engine.process(ins, 1, tmp.getArrayOfWritePointers(), 2, block);
+        for (int ch = 0; ch < 2; ++ch) out.copyFrom(ch, pos, tmp, ch, 0, block);
+        if ((pos / block) % 5 == 0) {   // the window's timer: 20 times a second
+            if (jam.poll() && startedAt < 0) {
+                startedAt = pos / rate;
+                std::cout << "Decided at " << juce::String(startedAt - beats[0], 2) << " s after the first note: " << juce::String(jam.heardBpm(), 1)
+                          << " BPM (the player was at " << juce::String(60.0 / (beats[4] - beats[3]), 1) << ")" << std::endl;
+            }
+            juce::int64 bc[30];
+            const int nb = engine.recentBeatClocks(bc, 30);
+            for (int i = 0; i < nb; ++i) bandBeats.insert(bc[i]);
+        }
+    }
+    if (bandBeats.empty()) { std::cout << "The band never came in" << std::endl; return 2; }
+    // Each band beat (heard at once: no output latency here) against the player's nearest beat
+    std::vector<std::pair<double, double>> errs;   // (time, ms)
+    for (auto b : bandBeats) {
+        const double t = b / rate;
+        if (t > beats.back() + 0.1) break;   // the player has stopped
+        double best = 1e9;
+        for (double p : beats) if (std::abs(t - p) < std::abs(best)) best = t - p;
+        errs.push_back({ t, best * 1000.0 });
+    }
+    const double first = errs.front().first;
+    std::cout << "The band's first beat: " << juce::String(first - beats[0], 2) << " s after the player's first note, "
+              << juce::String(errs.front().second, 0) << " ms off" << std::endl;
+    auto window = [&](double from, double to) {
+        double sum = 0, mx = 0, sgn = 0; int c = 0;
+        for (auto& e : errs) if (e.first - first >= from && e.first - first < to) { sum += std::abs(e.second); sgn += e.second; mx = juce::jmax(mx, std::abs(e.second)); ++c; }
+        std::cout << "  " << from << "-" << to << " s in: " << c << " beats, average " << juce::String(c ? sum / c : 0.0, 1)
+                  << " ms off (band " << juce::String(c ? std::abs(sgn / c) : 0.0, 0) << (sgn > 0 ? " ms late" : " ms early") << " on average), worst " << juce::String(mx, 0) << " ms" << std::endl;
+    };
+    window(0, 4); window(4, 10); window(10, 20); window(20, 1000);
+    std::cout << "Band tempo at the end " << juce::String(engine.getTempo(), 1) << " BPM, the player's "
+              << juce::String(60.0 / (beats.back() - beats[beats.size() - 2]), 1) << " (single beat)" << std::endl;
+    const auto outFile = juce::File::getCurrentWorkingDirectory().getChildFile(argAfter(args, "--out", "jam.wav"));
+    outFile.deleteFile();
+    for (int ch = 0; ch < 2; ++ch) out.addFrom(ch, 0, player, 0, 0, n, 0.8f);
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(new juce::FileOutputStream(outFile), rate, 2, 24, {}, 0));
+    if (w != nullptr) w->writeFromAudioSampleBuffer(out, 0, n);
+    return 0;
+}
+
 class DrumBuddyApp : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "1 Man Band"; }
@@ -355,6 +479,7 @@ public:
     if (args.contains("--follow-test")) { setApplicationReturnValue(runFollowTest(args)); quit(); return; }
     if (args.contains("--chord-test")) { setApplicationReturnValue(runChordTest(args)); quit(); return; }
     if (args.contains("--host-test")) { setApplicationReturnValue(runHostTest(args)); quit(); return; }
+    if (args.contains("--jam-test")) { setApplicationReturnValue(runJamTest(args)); quit(); return; }
     if (args.contains("--listen-test")) { setApplicationReturnValue(runListenTest(args)); quit(); return; }
 
         juce::PropertiesFile::Options o;

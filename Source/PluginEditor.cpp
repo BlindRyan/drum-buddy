@@ -47,7 +47,7 @@ DrumBuddyEditor::DrumBuddyEditor(DrumBuddyProcessor& p) : juce::AudioProcessorEd
     combo(mKey, "Key", DrumEngine::keyChoices(), mKeyLabel);
     combo(mChords, "Chords", DrumEngine::chordChoices(), mChordsLabel);
     mWaitForMe.setButtonText("Wait for me to play");
-    mWaitForMe.setTooltip("When the project plays, the band waits until you play, listens for a bar, then comes in on the next bar line.");
+    mWaitForMe.setTooltip("When the project plays, the band waits until you play, then comes in on the project's next beat.");
     addAndMakeVisible(mWaitForMe);
     mWaitAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(mProc.params(), "waitForMe", mWaitForMe);
     mKeyAtt = std::make_unique<ComboAttachment>(mProc.params(), "key", mKey);
@@ -159,7 +159,7 @@ void DrumBuddyEditor::showAbout() {
         "B, P, H, R, W and C: the bass, piano, horns, strings, winds and percussion on or off. They play in the key "
         "and chords you choose, lined up with the project's bars, or with Chords set to Follow me, the chords you play: "
         "the plugin hears the track it is on (arm or monitor your instrument's input on that track).\n"
-        "Wait for me to play: when the project plays, nothing sounds until you play; after a bar everyone comes in.\n"
+        "Wait for me to play: when the project plays, nothing sounds until you play; then everyone comes in on the next beat.\n"
         "Style, feel, automatic fills and drum volume are saved with the project, and can be changed from the "
         "host's list of parameters too.\n\n"
         "Drum sounds: the DRSKit by the DrumGizmo team (CC BY 4.0). Grooves: the Groove MIDI Dataset by Google "

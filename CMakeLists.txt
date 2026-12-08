@@ -28,6 +28,7 @@ target_sources(DrumBuddy PRIVATE
     Source/DrumKit.cpp
     Source/Grooves.cpp
     Source/TempoListener.cpp
+    Source/JamController.cpp
     Source/Instrument.cpp
     Source/Harmony.cpp
     Source/Band.cpp

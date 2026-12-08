@@ -12,6 +12,8 @@ void TempoListener::begin(double sampleRate) {
     mStatus = Status::waitingForPlaying;
     mNoiseFloor = 0.0f;
     mFloorInit = false;
+    mLastPeriod = 0.0;
+    mAgreed = 0;
 }
 
 bool TempoListener::addFrames(const DrumEngine::Frame* frames, int n) {
@@ -31,13 +33,14 @@ bool TempoListener::addFrames(const DrumEngine::Frame* frames, int n) {
         mFrames.push_back(f);
         mQuiet = loud ? 0 : mQuiet + 1;
         if (mQuiet > 150) {   // 1.5 s of silence before the tempo was clear: start over
+            mLastPeriod = 0.0;
             if (juce::SystemStats::getEnvironmentVariable("DRUMBUDDY_DEBUG", {}).isNotEmpty()) std::cerr << "reset after silence at frame " << mFrames.size() << std::endl;
             mStatus = Status::waitingForPlaying;
             mFrames.clear();
             continue;
         }
-        // Enough heard: try every quarter second until the beat is clear
-        if (mFrames.size() > (size_t) (minSeconds / kHopSeconds) && mFrames.size() % 25 == 0 && estimate()) {
+        // Enough heard: try every tenth of a second until the beat is clear (the same beat twice in a row)
+        if (mFrames.size() > (size_t) (minSeconds / kHopSeconds) && mFrames.size() % 10 == 0 && estimate()) {
             mStatus = Status::found;
             break;
         }
@@ -62,14 +65,37 @@ bool TempoListener::estimate() {
         if (o[(size_t) i] > 0.3 * peak && o[(size_t) i] >= o[(size_t) i - 1] && o[(size_t) i] >= o[(size_t) i + 1]) ++onsets;
     static const bool dbg = juce::SystemStats::getEnvironmentVariable("DRUMBUDDY_DEBUG", {}).isNotEmpty();
     if (dbg) std::cerr << "estimate: frames " << n << " onsets " << onsets << " peak " << peak << std::endl;
-    if (onsets < 6) return false;
+    if (onsets < 5) return false;
+
+    // The gaps between the notes: the beat is the usual gap, or twice or half it (eighths, or notes on 1 and 3)
+    std::vector<double> peaks;
+    for (int i = 1; i + 1 < n; ++i)
+        if (o[(size_t) i] > 0.3 * peak && o[(size_t) i] >= o[(size_t) i - 1] && o[(size_t) i] >= o[(size_t) i + 1]) peaks.push_back(i);
+    std::vector<double> gaps;
+    for (size_t i = 1; i < peaks.size(); ++i) if (peaks[i] - peaks[i - 1] >= 8) gaps.push_back(peaks[i] - peaks[i - 1]);
+    double usual = 0.0;
+    if (gaps.size() >= 3) {
+        auto g = gaps;
+        std::nth_element(g.begin(), g.begin() + (long) g.size() / 2, g.end());
+        usual = g[g.size() / 2];
+    }
+    auto nearUsual = [&](int lag) {
+        if (usual <= 0.0) return true;
+        for (double m : { 0.5, 1.0, 2.0 }) if (std::abs(lag / (usual * m) - 1.0) < 0.09) return true;
+        return false;
+    };
 
     // How alike the onsets are at each lag; the beat is the lag that repeats best, preferring usual tempos
     const int minLag = (int) std::floor(60.0 / 220.0 / kHopSeconds), maxLag = (int) std::ceil(60.0 / 50.0 / kHopSeconds);
+    // (a note may come a frame or two early or late: people are not machines)
     auto ac = [&](int lag) {
         if (lag <= 0 || lag >= n) return 0.0;
         double s = 0.0;
-        for (int i = 0; i + lag < n; ++i) s += o[(size_t) i] * o[(size_t) (i + lag)];
+        for (int i = 0; i + lag < n; ++i) {
+            double m = 0.0;
+            for (int j = juce::jmax(0, i + lag - 2); j <= juce::jmin(n - 1, i + lag + 2); ++j) m = juce::jmax(m, o[(size_t) j]);
+            s += o[(size_t) i] * m;
+        }
         return s / (n - lag);
     };
     double zero = 0.0;
@@ -77,6 +103,7 @@ bool TempoListener::estimate() {
     zero /= n;
     std::vector<double> score((size_t) maxLag + 2, 0.0);
     for (int lag = minLag; lag <= maxLag; ++lag) {
+        if (!nearUsual(lag)) continue;
         const double bpm = 60.0 / (lag * kHopSeconds);
         const double prior = std::exp(-0.5 * std::pow(std::log2(bpm / 115.0) / 0.85, 2.0));
         double s = ac(lag);
@@ -86,6 +113,7 @@ bool TempoListener::estimate() {
     }
     int best = minLag;
     for (int lag = minLag; lag <= maxLag; ++lag) if (score[(size_t) lag] > score[(size_t) best]) best = lag;
+    if (score[(size_t) best] <= 0.0) return false;
     double period = best;
     if (best > minLag && best < maxLag) {   // between frames
         const double a = score[(size_t) best - 1], b = score[(size_t) best], c = score[(size_t) best + 1];
@@ -93,26 +121,35 @@ bool TempoListener::estimate() {
         if (d < 0) period += juce::jlimit(-0.5, 0.5, 0.5 * (a - c) / d);
     }
 
-    // Where the beats fall. The first thing played is taken as the one of a bar (people start on the one), and
-    // the beat grid through it is nudged to land on the most onsets
-    int first = 0;
-    for (int i = 0; i < n; ++i) if (o[(size_t) i] > 0.3 * peak) { first = i; break; }
-    auto gridSum = [&](double ph) {
+    // Where the beats fall: the grid of beats that lands on the most (and strongest) notes
+    auto strengthAt = [&](double t) {
+        const int i = (int) std::lround(t);
+        double m = 0.0;
+        for (int j = juce::jmax(0, i - 1); j <= juce::jmin(n - 1, i + 1); ++j) m = juce::jmax(m, o[(size_t) j]);
+        return m;
+    };
+    auto gridSum = [&](double ph, double per) {
         double sum = 0.0;
-        for (double t = ph; t < n; t += period) {
-            const int i = (int) std::lround(t);
-            double m = 0.0;
-            for (int j = juce::jmax(0, i - 1); j <= juce::jmin(n - 1, i + 1); ++j) m = juce::jmax(m, o[(size_t) j]);
-            sum += m;
-        }
+        for (double t = ph; t < n; t += per) sum += strengthAt(t);
         return sum;
     };
-    const double phase0 = std::fmod((double) first, period);
-    double bestPhase = phase0, bestSum = -1.0;
-    for (double d = -0.2 * period; d <= 0.2 * period; d += 0.5) {
-        double ph = phase0 + d;
-        const double sum = gridSum(ph) * (1.0 - 0.3 * std::abs(d) / period);   // the first onset counts most
+    double bestPhase = 0.0, bestSum = -1.0;
+    for (double ph = 0.0; ph < period; ph += 0.5) {
+        const double sum = gridSum(ph, period);
         if (sum > bestSum) { bestSum = sum; bestPhase = ph; }
+    }
+    // Busy playing (eighth notes): every other note on the grid is clearly weaker, so the beat is twice as long,
+    // on the stronger ones. Only for fast results: a slower player who accents 1 and 3 keeps their tempo
+    {
+        double even = 0.0, odd = 0.0;
+        int k = 0;
+        for (double t = bestPhase; t < n; t += period, ++k) (k % 2 == 0 ? even : odd) += strengthAt(t);
+        const double bpmNow = 60.0 / (period * kHopSeconds);
+        if (dbg) std::cerr << "beat " << bpmNow << " BPM, on-beat strength " << even << ", off-beat " << odd << std::endl;
+        if (bpmNow > 165.0 && 2.0 * period <= maxLag) {
+            if (odd < 0.55 * even) period *= 2.0;
+            else if (even < 0.55 * odd) { bestPhase += period; period *= 2.0; }
+        }
     }
     // Fine tuning: a straight line through the onsets that fall on the beats gives the tempo more exactly than
     // the 10 ms frames alone
@@ -136,15 +173,25 @@ bool TempoListener::estimate() {
             }
         }
     }
-    const double k0 = std::round((first - bestPhase) / period);
-    const double downbeatFrame = bestPhase + k0 * period;   // may be just before the first frame
-
+    // The one: the first strong note on the beat (people start on the one; a stray noise before it is not counted)
+    double firstOn = bestPhase;
+    for (int i = 1; i + 1 < n; ++i) {
+        const double v = o[(size_t) i];
+        if (v < 0.3 * peak || v < o[(size_t) i - 1] || v < o[(size_t) i + 1]) continue;
+        const double k = std::round((i - bestPhase) / period);
+        if (std::abs(i - (bestPhase + k * period)) < 0.15 * period) { firstOn = i; break; }
+    }
+    const double k0 = std::round((firstOn - bestPhase) / period);
+    const double downbeatFrame = bestPhase + k0 * period;
     const double hopSamples = n > 1 ? (double) (mFrames.back().clock - mFrames.front().clock) / (n - 1) : mSampleRate * kHopSeconds;
     mResult.bpm = 60.0 / (period * hopSamples / mSampleRate);
     mResult.beatSamples = period * hopSamples;
     mResult.downbeatClock = mFrames.front().clock + (juce::int64) std::llround(downbeatFrame * hopSamples);
     mResult.confidence = zero > 0 ? ac(best) / zero : 0.0;
-    return true;
+    // Decided once two estimates in a row agree on the beat (within 3%); with many notes heard, one is enough
+    const bool agrees = mLastPeriod > 0.0 && std::abs(period / mLastPeriod - 1.0) < 0.03;
+    mLastPeriod = period;
+    return agrees || onsets >= 12 || mOffline;
 }
 
 juce::int64 TempoListener::nextDownbeatAfter(juce::int64 notBefore) const {
@@ -171,6 +218,7 @@ TempoListener::Result TempoListener::analyseOffline(const float* x, int n, doubl
     }
     TempoListener l;
     l.begin(sampleRate);
+    l.mOffline = true;
     l.addFrames(frames.data(), (int) frames.size());
     return l.getResult();
 }

@@ -104,6 +104,13 @@ bool DrumEngine::getTimeline(int& bar, juce::int64& barStartClock, double& spb, 
     return true;
 }
 
+int DrumEngine::recentBeatClocks(juce::int64* dest, int max) const {
+    const juce::int64 n = mBeatCount.load();
+    const int count = (int) juce::jmin((juce::int64) juce::jmin(max, kBeatRing - 2), n);
+    for (int i = 0; i < count; ++i) dest[i] = mBeatClocks[(size_t) ((n - count + i) % kBeatRing)].load();
+    return count;
+}
+
 void DrumEngine::markBarStart(juce::int64 clock) {
     mBarStartClock.store(clock);
     mTimelineBar.store(mBarNumber.load());
@@ -263,9 +270,10 @@ void DrumEngine::setTempo(double bpm) { mTempo.store(juce::jlimit(30.0, 300.0, b
 
 void DrumEngine::start() { mStartRequest.store(1); }
 
-void DrumEngine::startAt(juce::int64 clock, double bpm) {
+void DrumEngine::startAt(juce::int64 clock, double bpm, double beatInBar) {
     setTempo(bpm);
     mStartClock.store(clock);
+    mStartBeat.store(beatInBar);
     mStartRequest.store(2);
 }
 
@@ -362,6 +370,7 @@ void DrumEngine::beginPlaying(bool withCountIn) {
     mBarNumber.store(0);
     mProgOffset = 0;
     mBand.reset();
+    mNudgeDone = mNudgeRequested.load();   // nothing left over from before
     if (withCountIn) {
         mCur = BarRef();
         mCur.countIn = true;
@@ -465,7 +474,14 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
     if (mState.load() == (int) State::waiting) {
         const juce::int64 startAt = mStartClock.load();
         if (startAt >= clock + numSamples) pos = numSamples;   // not yet
-        else { pos = (int) juce::jmax((juce::int64) 0, startAt - clock); beginPlaying(false); markBarStart(clock + pos); }
+        else {
+            pos = (int) juce::jmax((juce::int64) 0, startAt - clock);
+            beginPlaying(false);
+            // Coming in part way through the bar: from that beat, as if the bar had started that many beats earlier
+            const double startBeat = juce::jlimit(0.0, beatsPerBar() - 1.0, mStartBeat.exchange(0.0));
+            mBeat = startBeat;
+            markBarStart(clock + pos - (juce::int64) std::llround(startBeat * mSampleRate * 60.0 / mTempo.load()));
+        }
     }
 
     if (mEndRequest.exchange(false) && (mState.load() == (int) State::playing || mState.load() == (int) State::countIn)) {
@@ -475,7 +491,7 @@ void DrumEngine::process(const float* const* in, int numIn, float* const* out, i
         planBand(mNext);
     }
 
-    runBars(pos, numSamples);
+    runBars(pos, numSamples, true);
 
     mVoices.render(outBuf, 0, numSamples);
     mBandVoices.render(outBuf, 0, numSamples);
@@ -489,7 +505,7 @@ double DrumEngine::beatsPerBar() const {
 }
 
 // Plays from sample pos to the end of the block, a bar at a time
-void DrumEngine::runBars(int pos, int numSamples) {
+void DrumEngine::runBars(int pos, int numSamples, bool allowNudge) {
     const double bpb = beatsPerBar();
     if (mState.load() == (int) State::playing || mState.load() == (int) State::countIn) {
         // New expectations from the listener: the next bar is planned again if there is still time
@@ -498,7 +514,13 @@ void DrumEngine::runBars(int pos, int numSamples) {
         applyChordChange();
     }
     while (pos < numSamples && (mState.load() == (int) State::playing || mState.load() == (int) State::countIn)) {
-        const double spb = mSampleRate * 60.0 / mTempo.load();
+        const double baseSpb = mSampleRate * 60.0 / mTempo.load();
+        // Following the player: a nudge is played off by running up to 6% faster or slower for a moment
+        double adj = 0.0;
+        if (allowNudge && mState.load() == (int) State::playing)
+            adj = juce::jlimit(-0.06, 0.06, mNudgeRequested.load() - mNudgeDone);
+        else mNudgeDone = mNudgeRequested.load();
+        const double spb = baseSpb / (1.0 + adj);
         // A fill asked for during this bar replaces the next bar, if there is still time before it
         if (mFillRequest.load() && !mNext.isFill && !mNext.endHit && !mNext.countIn && mBeat < bpb - kEarly - 0.05) {
             BarRef f = chooseNextBar(true, mBarNumber.load() + 1);
@@ -518,6 +540,14 @@ void DrumEngine::runBars(int pos, int numSamples) {
             const int beatIndex = juce::jlimit(0, 7, (int) mBeat);
             mBeatChords[(size_t) ((mCur.barNumber % 8) * 8 + beatIndex)].store((mCur.barNumber << 8) | code);
         }
+        // The clock of each beat that starts in this chunk (for following the player)
+        if (!mCur.countIn)
+            for (double k = std::ceil(mBeat - 1e-9); k < to - 1e-9; k += 1.0) {
+                const juce::int64 n = mBeatCount.load();
+                mBeatClocks[(size_t) (n % kBeatRing)].store(mBlockClock + pos + (juce::int64) std::llround((k - mBeat) * spb));
+                mBeatCount.store(n + 1);
+            }
+        mNudgeDone += chunk / spb - chunk / baseSpb;
         mBeat = to;
         pos += chunk;
         if (chunk == toBarEnd) {
@@ -553,7 +583,7 @@ void DrumEngine::processHost(const float* const* in, int numIn, float* const* ou
 
     if (!hp.playing) {
         mWaiting.store(false);
-        mStartAtHostBar = -1;
+        mStartAtPpq = -1.0;
         mHeardBlocks = 0;
         if (mHostPlaying) {
             mHostPlaying = false;
@@ -568,16 +598,15 @@ void DrumEngine::processHost(const float* const* in, int numIn, float* const* ou
                                     ? hp.barStartPpq
                                     : std::floor(hp.ppq / bpb + 1e-9) * bpb;
         const double hostBeat = juce::jlimit(0.0, bpb - 1e-6, hp.ppq - barStart);
-        const juce::int64 hostBar = (juce::int64) std::llround(barStart / bpb);
         if (!mHostPlaying && mWaitForPlayer.load()) {
-            // Waiting for the player: silence until they play, then a bar of listening, then everyone comes in
+            // Waiting for the player: silence until they play, then everyone comes in on the project's next beat
             mWaiting.store(true);
-            if (mStartAtHostBar < 0) {
+            if (mStartAtPpq < 0.0) {
                 mHeardBlocks = inPeak > 0.02f ? mHeardBlocks + 1 : 0;
                 if (mHeardBlocks * numSamples > (int) (0.04 * mSampleRate))
-                    mStartAtHostBar = hostBar + (hostBeat < 1.0 ? 1 : 2);   // started near the one: the next bar
+                    mStartAtPpq = std::floor(hp.ppq + 1e-9) + 1.0;
             }
-            if (mStartAtHostBar >= 0 && hostBar >= mStartAtHostBar) mWaiting.store(false);
+            if (mStartAtPpq >= 0.0 && hp.ppq >= mStartAtPpq - 1e-6) mWaiting.store(false);
         }
         if (!mHostPlaying && !mWaiting.load()) {
             mHostPlaying = true;
@@ -610,7 +639,7 @@ void DrumEngine::processHost(const float* const* in, int numIn, float* const* ou
             mNext.barNumber = mBarNumber.load() + 1;
             planBand(mNext);
         }
-        runBars(0, numSamples);
+        runBars(0, numSamples, false);
     }
 
     mVoices.render(outBuf, 0, numSamples);

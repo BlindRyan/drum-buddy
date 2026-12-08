@@ -11,7 +11,8 @@ static const int kFillChoices[] = { 0, 4, 8, 16 };
 juce::String MainComponent::keyHelp() {
     return "Keys that work anywhere in 1 Man Band:\n"
            "Space: start or stop the drums (on a button, Space presses the button).\n"
-           "L: listen to you play, then bring the drums in at your tempo.\n"
+           "L: listen to you play, then bring the band in at your tempo, on your next beat. While you play, the band "
+           "keeps with your timing (Follow my timing).\n"
            "F: a fill at the end of this bar. E: end with a crash on the next bar.\n"
            "T: tap the tempo, four taps or more.\n"
            "With Chords set to Follow me, the band listens to the chords you play and plays them with you; "
@@ -70,7 +71,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     button(mFill, "Fill (F)", [this] { fill(); });
     button(mEnd, "End (E)", [this] { ending(); });
     button(mTap, "Tap tempo (T)", [this] { tapTempo(); });
-    mListen.setTooltip("Start playing your instrument: 1 Man Band finds your tempo and the drums come in on the next bar.");
+    mListen.setTooltip("Start playing your instrument: after a few notes 1 Man Band has your tempo and the band comes in on your next beat.");
 
     // Feel and fills
     for (auto* n : kFeelNames) mFeel.addItem(n, mFeel.getNumItems() + 1);
@@ -96,6 +97,45 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mMonitor.setTooltip("Leave this off if you already hear your instrument through your audio interface.");
     mMonitor.onClick = [this] { mEngine.setMonitorInput(mMonitor.getToggleState()); saveSettings(); };
     addAndMakeVisible(mMonitor);
+
+    // Playing with the player: when the band comes in, following their timing, and correcting for the audio delay
+    mComeIn.addItem("On my next beat (quickest)", 1);
+    mComeIn.addItem("On my next bar line", 2);
+    mComeIn.setTitle("Band comes in");
+    mComeIn.setTooltip("After Listen and start has your tempo, the band comes in on your next beat, or waits for the start of your next bar.");
+    label(mComeInLabel, "Band comes in", mComeIn);
+    addAndMakeVisible(mComeIn);
+    mComeIn.onChange = [this] {
+        mJam.setComeIn(mComeIn.getSelectedItemIndex() == 1 ? JamController::ComeIn::nextBar : JamController::ComeIn::nextBeat);
+        saveSettings();
+    };
+    mFollowTiming.setButtonText("Follow my timing (the band speeds up and slows down with me)");
+    mFollowTiming.setTooltip("While the band plays, it listens to you and keeps with your beat. Turn it off for a steady drummer to practise against.");
+    mFollowTiming.onClick = [this] { mJam.setFollowTiming(mFollowTiming.getToggleState()); saveSettings(); };
+    addAndMakeVisible(mFollowTiming);
+    mTiming.setSliderStyle(juce::Slider::LinearHorizontal);
+    mTiming.setTextBoxStyle(juce::Slider::TextBoxRight, true, 150, 26);
+    mTiming.setWantsKeyboardFocus(true);
+    mTiming.setRange(-150.0, 300.0, 5.0);
+    mTiming.textFromValueFunction = [](double v) {
+        const int ms = (int) std::lround(v);
+        if (ms == 0) return juce::String("no correction");
+        return juce::String(std::abs(ms)) + " ms " + (ms > 0 ? "earlier" : "later");
+    };
+    mTiming.valueFromTextFunction = [](const juce::String& t) {
+        const double v = t.retainCharacters("0123456789").getDoubleValue();
+        return t.containsIgnoreCase("later") ? -v : v;
+    };
+    mTiming.setTitle("Timing correction");
+    mTiming.setTooltip("If the band sounds a little late compared with you, move it earlier; if it sounds early, move it later. "
+                       "Arrow keys change it by 5 ms. Your audio interface's ASIO driver gives the most exact timing.");
+    label(mTimingLabel, "Timing correction", mTiming);
+    addAndMakeVisible(mTiming);
+    mTiming.onValueChange = [this] {
+        mJam.setLatency(totalLatency());
+        mLive.setLatency(totalLatency());
+        saveSettings();
+    };
 
     // Volume
     mVolume.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -186,6 +226,9 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mFills.setSelectedItemIndex(settings->getIntValue("fills", 2), juce::sendNotificationSync);
     mCountIn.setToggleState(settings->getBoolValue("countIn", true), juce::sendNotificationSync);
     mMonitor.setToggleState(settings->getBoolValue("monitor", false), juce::sendNotificationSync);
+    mComeIn.setSelectedItemIndex(juce::jlimit(0, 1, settings->getIntValue("comeIn", 0)), juce::sendNotificationSync);
+    mFollowTiming.setToggleState(settings->getBoolValue("followTiming", true), juce::sendNotificationSync);
+    mTiming.setValue(settings->getDoubleValue("timingMs", 0.0), juce::sendNotificationSync);
     mVolume.setValue(settings->getDoubleValue("volumeDb", 0.0), juce::sendNotificationSync);
     mKey.setSelectedItemIndex(juce::jlimit(0, 24, settings->getIntValue("key", 4) + 1), juce::sendNotificationSync);
     mProg.setSelectedItemIndex(juce::jlimit(0, mProg.getNumItems() - 1, settings->getIntValue("chords", 0)), juce::sendNotificationSync);
@@ -201,7 +244,7 @@ MainComponent::MainComponent(juce::AudioDeviceManager& dm, juce::ApplicationProp
     mReady = true;
     updateLiveListener(false);
 
-    setSize(580, 800);
+    setSize(580, 910);
     mDevices.addChangeListener(this);
     loadKitForCurrentRate();
     loadBand();
@@ -267,6 +310,9 @@ void MainComponent::resized() {
     row(mFills);
     mCountIn.setBounds(r.removeFromTop(h)); r.removeFromTop(2);
     mMonitor.setBounds(r.removeFromTop(h)); r.removeFromTop(gap);
+    row(mComeIn);
+    mFollowTiming.setBounds(r.removeFromTop(h)); r.removeFromTop(gap);
+    row(mTiming);
     row(mVolume);
     row(mKey);
     row(mProg);
@@ -373,21 +419,19 @@ void MainComponent::toggleListen() {
         say("No input is on. Choose your instrument's input in Audio settings first.");
         return;
     }
-    mFrameBuf.resize(2048);
-    while (mEngine.readFrames(mFrameBuf.data(), (int) mFrameBuf.size()) > 0) {}   // nothing old
-    mListener.begin(mEngine.getSampleRate());
+    mJam.setLatency(totalLatency());
+    mJam.beginListening();
     updateLiveListener(true);
-    mEngine.setListening(true);
     mListening = true;
     mListenStartMs = juce::Time::currentTimeMillis();
     mListen.setButtonText("Stop listening (L)");
-    say("Listening. Start playing; the drums come in on the next bar.");
+    say(mComeIn.getSelectedItemIndex() == 1 ? "Listening. Start playing on the one; the band comes in on your next bar line."
+                                            : "Listening. Start playing; after a few notes the band comes in on your next beat.");
 }
 
 void MainComponent::stopListening(const juce::String& text) {
     mListening = false;
-    mEngine.setListening(false);
-    mListener.cancel();
+    mJam.cancelListening();
     mListen.setButtonText("Listen and start (L)");
     if (text.isNotEmpty()) say(text);
 }
@@ -606,7 +650,7 @@ juce::String MainComponent::statusText() const {
     if (mLoadError.isNotEmpty()) return mLoadError;
     const juce::String style = styleName(mEngine.getStyle());
     const juce::String tempo = juce::String((int) std::round(mEngine.getTempo())) + " BPM";
-    if (mListening) return mListener.getStatus() == TempoListener::Status::hearing ? "Listening: hearing you" : "Listening: waiting for you to play";
+    if (mListening) return mJam.listenStatus() == TempoListener::Status::hearing ? "Listening: hearing you" : "Listening: waiting for you to play";
     switch (mEngine.getState()) {
         case DrumEngine::State::stopped: {
             juce::String t = "Stopped. " + style + ", " + tempo;
@@ -631,37 +675,27 @@ void MainComponent::updateLiveListener(bool restart) {
     if (!mReady) return;
     if (!listeningForChords()) { if (mLive.isRunning()) mLive.stop(); return; }
     if (restart || !mLive.isRunning()) {
-        if (auto* dev = mDevices.getCurrentAudioDevice())
-            mLive.setLatency(dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples());
+        mLive.setLatency(totalLatency());
         mLive.start(mEngine.getSampleRate());
     }
 }
 
 void MainComponent::timerCallback() {
     mLive.poll();
-    if (mListening) {
-        mFrameBuf.resize(2048);
-        int n;
-        while ((n = mEngine.readFrames(mFrameBuf.data(), (int) mFrameBuf.size())) > 0)
-            if (mListener.addFrames(mFrameBuf.data(), n)) break;
-        if (mListener.getStatus() == TempoListener::Status::found) {
-            const auto& r = mListener.getResult();
-            auto* dev = mDevices.getCurrentAudioDevice();
-            const juce::int64 latency = dev != nullptr ? dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples() : 0;
-            const auto rate = mEngine.getSampleRate();
-            // The next bar line that can still be reached: at least a quarter second from now
-            const juce::int64 downbeat = mListener.nextDownbeatAfter(mEngine.getClock() + latency + (juce::int64) (0.25 * rate));
-            const double bpm = juce::jlimit(40.0, 240.0, r.bpm);
-            mEngine.startAt(downbeat - latency, bpm);
-            mTempo.setValue(std::round(bpm), juce::dontSendNotification);
-            stopListening({});
-            juce::String heard = "Heard " + juce::String((int) std::round(bpm)) + " beats per minute";
-            if (mLive.isRunning()) if (auto c = mLive.lastHeard()) heard << ", " << c->name();
-            say(heard, false);
-        } else if (juce::Time::currentTimeMillis() - mListenStartMs > 60000) {
-            stopListening("Stopped listening: no steady beat heard");
-        }
+    mJam.setLatency(totalLatency());
+    if (mJam.poll()) {
+        const double bpm = mJam.heardBpm();
+        mTempo.setValue(std::round(bpm), juce::dontSendNotification);
+        stopListening({});
+        juce::String heard = "Heard " + juce::String((int) std::round(bpm)) + " beats per minute";
+        if (mLive.isRunning()) if (auto c = mLive.lastHeard()) heard << ", " << c->name();
+        say(heard, false);
+    } else if (mListening && juce::Time::currentTimeMillis() - mListenStartMs > 60000) {
+        stopListening("Stopped listening: no steady beat heard");
     }
+    // Following the player: the tempo shown is the band's tempo now
+    if (mEngine.getState() == DrumEngine::State::playing && std::abs(mTempo.getValue() - std::round(mEngine.getTempo())) >= 1.0)
+        mTempo.setValue(std::round(mEngine.getTempo()), juce::dontSendNotification);
     const int st = (int) mEngine.getState();
     if (st != mLastState) {
         const bool playing = st != (int) DrumEngine::State::stopped;
@@ -674,6 +708,13 @@ void MainComponent::timerCallback() {
     if (mStatus.getText() != s) mStatus.setText(s, juce::dontSendNotification);
 }
 
+juce::int64 MainComponent::totalLatency() const {
+    auto* dev = mDevices.getCurrentAudioDevice();
+    const double rate = mEngine.getSampleRate();
+    const juce::int64 lat = dev != nullptr ? dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples() : 0;
+    return lat + (juce::int64) std::llround(mTiming.getValue() / 1000.0 * rate);
+}
+
 void MainComponent::saveSettings() {
     if (!mReady) return;   // not while the settings are being put back
     auto* s = mProps.getUserSettings();
@@ -684,6 +725,9 @@ void MainComponent::saveSettings() {
     s->setValue("fills", mFills.getSelectedItemIndex());
     s->setValue("countIn", mCountIn.getToggleState());
     s->setValue("monitor", mMonitor.getToggleState());
+    s->setValue("comeIn", mComeIn.getSelectedItemIndex());
+    s->setValue("followTiming", mFollowTiming.getToggleState());
+    s->setValue("timingMs", mTiming.getValue());
     s->setValue("volumeDb", mVolume.getValue());
     s->setValue("key", mKey.getSelectedItemIndex() - 1);   // -1: listen for the key
     s->setValue("chords", mProg.getSelectedItemIndex());

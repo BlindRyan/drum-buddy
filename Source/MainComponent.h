@@ -7,6 +7,7 @@
 #include "DrumEngine.h"
 #include "TempoListener.h"
 #include "LiveListener.h"
+#include "JamController.h"
 
 namespace drumbuddy {
 
@@ -62,21 +63,24 @@ private:
     juce::File mDataDir;
     GrooveLibrary mLib;
     DrumEngine mEngine;
-    TempoListener mListener;
+    JamController mJam { mEngine };
+    juce::int64 totalLatency() const;   // input + output latency + the timing correction, in samples
     double mKitRate = 0.0;
     juce::String mLoadError;
     std::vector<double> mTaps;
     bool mListening = false, mEndingAsked = false, mReady = false;
     int mLastState = -1;
     juce::int64 mListenStartMs = 0;
-    std::vector<DrumEngine::Frame> mFrameBuf;
 
     juce::Label mTitle, mStatus;
     juce::Label mStyleLabel, mTempoLabel, mFeelLabel, mFillsLabel, mVolumeLabel, mPresetLabel;
     juce::ComboBox mStyle, mFeel, mFills, mPresets;
     juce::Slider mTempo, mVolume;
     juce::TextButton mPlay, mListen, mFill, mEnd, mTap, mSavePreset, mDeletePreset, mAudio, mAbout;
-    juce::ToggleButton mCountIn, mMonitor;
+    juce::ToggleButton mCountIn, mMonitor, mFollowTiming;
+    juce::Label mComeInLabel, mTimingLabel;
+    juce::ComboBox mComeIn;
+    juce::Slider mTiming;
 
     // The band
     juce::Label mKeyLabel, mProgLabel, mBandVolumeLabel, mBassSoundLabel;

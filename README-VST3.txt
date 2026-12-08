@@ -31,6 +31,7 @@ The plugin hears the track it is on. Put 1 Man Band on the track your guitar (or
 on, and arm the track with monitoring on, so your playing goes through the plugin.
 Chords: Follow me - the band listens to your chords and plays them with you (a beat or two behind at first;
 once your progression has gone round twice, with you on the bar line).
-Wait for me to play - press play in REAPER and nothing sounds until you play; the plugin listens for a bar,
-then the drums and band come in on the next bar line of the project.
+Wait for me to play - press play in REAPER and nothing sounds until you play; then the drums and band come in
+on the project's next beat. In REAPER the band always plays at the project's tempo, locked to its bars, so play
+along with the project's tempo (the program, 1 Man Band.exe, follows your own timing instead).
 Key: Listen for the key, or choose yours (it helps the plugin hear the right chords).

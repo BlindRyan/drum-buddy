@@ -34,7 +34,7 @@ public:
     static Result analyseOffline(const float* x, int n, double sampleRate);
 
     static constexpr double kHopSeconds = 0.01;
-    double minSeconds = 4.0;       // how long to listen before deciding
+    double minSeconds = 1.2;       // the least time to listen before deciding (with at least 4 notes heard)
 
 private:
     bool estimate();
@@ -46,6 +46,9 @@ private:
     float mNoiseFloor = 0.0f;
     bool mFloorInit = false;
     Result mResult;
+    double mLastPeriod = 0.0;   // the previous estimate's beat (frames): two in a row must agree
+    int mAgreed = 0;
+    bool mOffline = false;
 };
 
 } // namespace drumbuddy
